@@ -80,3 +80,15 @@ async def test_unload_saves_sequence_number(hass, setup_sphere, hass_storage):
     used = network.state.next_seq()
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert hass_storage["olight_sphere.network"]["data"]["seq_reserved"] > used
+
+
+async def test_countdown_rounds_up_while_running(hass, setup_sphere):
+    """Seen on hardware: 29 s left displayed as 0 min. A running timer must show at least 1."""
+    entry, _ = setup_sphere
+    sphere = entry.runtime_data.spheres[0x0010]
+    countdown = entity_id(hass, "number", "countdown")
+    for seconds, minutes in ((29, "1"), (60, "1"), (61, "2"), (0, "0")):
+        sphere.state.countdown = seconds
+        entry.runtime_data._notify()
+        await hass.async_block_till_done()
+        assert hass.states.get(countdown).state == minutes

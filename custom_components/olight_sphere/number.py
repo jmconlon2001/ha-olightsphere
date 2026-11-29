@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
@@ -32,7 +34,8 @@ class OlightSphereCountdown(OlightSphereEntity, NumberEntity):
     @property
     def native_value(self) -> float | None:
         seconds = self.sphere.state.countdown
-        return None if seconds is None else round(seconds / 60)
+        # Round up: with 29 s left the timer is still running, so show 1 min, not 0.
+        return None if seconds is None else math.ceil(seconds / 60)
 
     async def async_set_native_value(self, value: float) -> None:
         async def apply(sphere) -> None:
