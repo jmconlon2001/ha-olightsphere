@@ -73,9 +73,13 @@ class GattBearer:
             await self.client.stop_notify(self._out)
 
     def _on_notify(self, _char: Any, data: bytearray) -> None:
-        msg = self._reassembler.feed(bytes(data))
-        if msg is not None and self._handler is not None:
-            self._handler(*msg)
+        # Runs inside the Bluetooth stack's callback: a malformed packet must never raise out of here.
+        try:
+            msg = self._reassembler.feed(bytes(data))
+            if msg is not None and self._handler is not None:
+                self._handler(*msg)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Error handling mesh proxy notification %s", bytes(data).hex())
 
     async def send(self, proxy_type: ProxyType, message: bytes) -> None:
         async with self._lock:  # never interleave the segments of two messages

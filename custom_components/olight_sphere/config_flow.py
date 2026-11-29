@@ -190,12 +190,15 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
                 cli = NetworkState.from_dict(json.loads(user_input[CONF_KEYS_JSON]))
                 bytes.fromhex(cli.net_key)
                 bytes.fromhex(cli.app_key)
+                for node in cli.nodes.values():
+                    bytes.fromhex(node.device_key)
+                state = imported_state(cli)  # also parses each node's Device UUID
             except (ValueError, TypeError, KeyError, AttributeError):
                 errors["base"] = "invalid_keys"
             else:
                 await self.async_set_unique_id(NETWORK_UNIQUE_ID)
                 self._abort_if_unique_id_configured()
-                await OlightMeshNetwork.async_create(self.hass, imported_state(cli))
+                await OlightMeshNetwork.async_create(self.hass, state)
                 return self.async_create_entry(title=ENTRY_TITLE, data={})
         return self.async_show_form(
             step_id="import_cli",

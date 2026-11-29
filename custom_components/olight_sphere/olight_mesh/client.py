@@ -101,6 +101,11 @@ class MeshClient:
         self._tid = (self._tid + 1) & 0xFF
         return self._tid
 
+    def forget_replay(self, address: int, count: int = 1) -> None:
+        """Drop replay-protection state for addresses being (re)assigned to a newly provisioned node."""
+        for addr in range(address, address + count):
+            self._replay.pop(addr, None)
+
     def add_listener(self, listener: Listener) -> Callable[[], None]:
         self._listeners.append(listener)
         return lambda: self._listeners.remove(listener)
@@ -310,6 +315,27 @@ class MeshClient:
                 except Exception:  # noqa: BLE001 - a bad listener must not break the receive path
                     _LOGGER.exception("mesh listener failed")
 
+    async def _send_ack(self, src: int, seq_zero: int, block_ack: int) -> None:
+        """Segment ACKs are best effort: the sender retransmits if one is lost."""
+        try:
+            await self._send_network(
+                ctl=True, ttl=self._ttl, seq=self._seq(), dst=src, transport=segment_ack_pdu(seq_zero, block_ack)
+            )
+        except Exception as err:  # noqa: BLE001 - e.g. link dropped; never leave an unretrieved task exception
+            _LOGGER.debug("Segment ACK to 0x%04X not sent: %s", src, err)
+
+    def close(self) -> None:
+        """Cancel pending ACK timers, ACK tasks and waiting requests (on unload)."""
+        for timer in self._ack_timers.values():
+            timer.cancel()
+        self._ack_timers.clear()
+        for task in list(self._tasks):
+            task.cancel()
+        for pending in self._pending:
+            if not pending.future.done():
+                pending.future.cancel()
+        self._pending.clear()
+
     def _schedule_ack(self, src: int, seq_zero: int, block_ack: int, *, immediate: bool) -> None:
         key = (src, seq_zero)
         if (timer := self._ack_timers.pop(key, None)) is not None:
@@ -317,11 +343,7 @@ class MeshClient:
 
         def fire() -> None:
             self._ack_timers.pop(key, None)
-            task = asyncio.get_running_loop().create_task(
-                self._send_network(
-                    ctl=True, ttl=self._ttl, seq=self._seq(), dst=src, transport=segment_ack_pdu(seq_zero, block_ack)
-                )
-            )
+            task = asyncio.get_running_loop().create_task(self._send_ack(src, seq_zero, block_ack))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 

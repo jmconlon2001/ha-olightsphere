@@ -115,28 +115,31 @@ async def scan(
     return unprov, proxies
 
 
-async def find_proxy(prefer: str | None, timeout: float = 15.0) -> BLEDevice:
+def advertises_network(adv: AdvertisementData, network_id: bytes) -> bool:
+    """True if the proxy advertisement carries this network's Network ID."""
+    data = adv.service_data.get(MESH_PROXY_SERVICE)
+    return bool(data) and data[0] == 0x00 and bytes(data[1:9]) == network_id
+
+
+async def find_proxy(prefer: str, network_id: bytes, timeout: float = 15.0) -> BLEDevice:
+    """The just-provisioned node (Node Identity advert), else any Sphere of this network after half the timeout."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         _, proxies = await scan(3.0)
         for dev, _ in proxies:
-            if prefer and dev.address.lower() == prefer.lower():
+            if dev.address.lower() == prefer.lower():
                 return dev
-        if proxies and not prefer:
-            return proxies[0][0]
-        if proxies and time.monotonic() > deadline - timeout / 2:
-            return proxies[0][0]  # fall back to any proxy node after half the timeout
-    sys.exit("No provisioned Sphere (mesh proxy) found nearby")
+        if time.monotonic() > deadline - timeout / 2:
+            ours = [dev for dev, adv in proxies if advertises_network(adv, network_id)]
+            if ours:
+                return ours[0]  # never a proxy of another network (e.g. Home Assistant's)
+    sys.exit("No provisioned Sphere (mesh proxy) of this network found nearby")
 
 
 async def our_proxies(network_id: bytes, timeout: float = 6.0) -> list[tuple[BLEDevice, int]]:
     """Spheres advertising this network's Network ID, strongest signal first."""
     found = await BleakScanner.discover(timeout=timeout, return_adv=True, service_uuids=[MESH_PROXY_SERVICE])
-    out = []
-    for dev, adv in found.values():
-        data = adv.service_data.get(MESH_PROXY_SERVICE)
-        if data and data[0] == 0x00 and bytes(data[1:9]) == network_id:
-            out.append((dev, adv.rssi))
+    out = [(dev, adv.rssi) for dev, adv in found.values() if advertises_network(adv, network_id)]
     return sorted(out, key=lambda t: -t[1])
 
 
@@ -233,17 +236,22 @@ async def cmd_provision(args, state: NetworkState) -> None:
     save_state(state)
     print(f"Provisioned as 0x{unicast:04X} ({result.num_elements} elements). Configuring (must finish < 30 s) ...")
 
+    configured = asyncio.Event()
     try:
-        await configure_after_provisioning(state, dev, unicast, result, t_complete)
+        await configure_after_provisioning(state, dev, unicast, result, t_complete, configured)
     except BaseException:
+        if configured.is_set():  # configured in time: the Sphere stays provisioned, so keep its keys
+            print("Configured, but the 40 s check did not finish; the Sphere is kept. Check it with: read")
+            raise
         state.remove_node(unicast)  # the Sphere unprovisions itself ~30 s after an incomplete setup
         save_state(state)
         print("Setup failed; the Sphere should return to pairing mode within ~30 s. Retry provision.")
         raise
 
 
-async def configure_after_provisioning(state, dev, unicast, result, t_complete) -> None:
-    proxy_dev = await find_proxy(dev.address, timeout=12.0)
+async def configure_after_provisioning(state, dev, unicast, result, t_complete, configured: asyncio.Event) -> None:
+    network_id = NetworkKeys.from_net_key(bytes.fromhex(state.net_key)).network_id
+    proxy_dev = await find_proxy(dev.address, network_id, timeout=12.0)
     async with BleakClient(proxy_dev, timeout=20.0) as ble:
         bearer = GattBearer(ble)
         client = MeshClient(
@@ -259,6 +267,7 @@ async def configure_after_provisioning(state, dev, unicast, result, t_complete) 
         await bearer.start()
         await client.send_proxy_config(set_filter_type(FilterType.REJECT_LIST))
         composition = await configure_new_sphere(client, unicast)
+        configured.set()
         print(f"Configured in {time.monotonic() - t_complete:.1f} s after provisioning.")
         print(f"Composition: CID=0x{composition.cid:04X} PID=0x{composition.pid:04X} VID=0x{composition.vid:04X}")
         for i, el in enumerate(composition.elements):
@@ -326,6 +335,19 @@ async def cmd_reset(args, state: NetworkState) -> None:
 
 
 DP_TYPES = {"bool": tv.DpType.BOOL, "value": tv.DpType.VALUE, "enum": tv.DpType.ENUM}
+DP_MAX = {"bool": 1, "value": 0xFFFFFFFF, "enum": 0xFF}
+
+
+def parse_dp_value(dp_type: str, value: str) -> int:
+    if dp_type == "bool" and value.lower() in ("true", "on", "false", "off"):
+        return int(value.lower() in ("true", "on"))
+    try:
+        number = int(value, 0)
+    except ValueError:
+        sys.exit(f"Invalid {dp_type} value {value!r}")
+    if not 0 <= number <= DP_MAX[dp_type]:
+        sys.exit(f"{dp_type} value must be 0..{DP_MAX[dp_type]}")
+    return number
 
 
 async def run(args) -> None:
@@ -357,7 +379,7 @@ async def run(args) -> None:
         elif c == "sleep":
             await sphere.set_sleep(args.value == "on")
         elif c == "dp":
-            await sphere.write_dp(args.dp, DP_TYPES[args.type], int(args.value))
+            await sphere.write_dp(args.dp, DP_TYPES[args.type], parse_dp_value(args.type, args.value))
         elif c == "identify":
             await sphere.identify()
         if c != "read":

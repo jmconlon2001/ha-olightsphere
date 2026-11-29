@@ -40,6 +40,9 @@ def segment_proxy_pdu(msg_type: ProxyType, data: bytes, max_len: int = 20) -> li
     return out
 
 
+_KNOWN_TYPES = frozenset(int(t) for t in ProxyType)
+
+
 class ProxyReassembler:
     def __init__(self) -> None:
         self._type: int | None = None
@@ -49,6 +52,10 @@ class ProxyReassembler:
         if not pdu:
             return None
         sar, msg_type = pdu[0] >> 6, pdu[0] & 0x3F
+        if msg_type not in _KNOWN_TYPES:  # reserved/unknown type: drop, never raise into the BLE stack
+            self._type = None
+            self._buf.clear()
+            return None
         body = pdu[1:]
         if sar == _Sar.COMPLETE:
             self._type = None

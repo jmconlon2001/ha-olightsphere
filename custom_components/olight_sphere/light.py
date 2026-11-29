@@ -69,13 +69,22 @@ async def async_setup_entry(
     )
 
 
+DP_VALUE_MAX = {"value": 0xFFFFFFFF, "enum": 0xFF}  # encoded as 4-byte / 1-byte unsigned big-endian
+
+
 def parse_dp_value(dp_type: str, value: str) -> int | bool | bytes:
     try:
         if dp_type == "bool":
             return cv.boolean(value)
         if dp_type == "raw":
-            return bytes.fromhex(value.replace(" ", ""))
-        return int(value, 0)
+            raw = bytes.fromhex(value.replace(" ", ""))
+            if len(raw) > 0xFF:  # 1-byte length prefix
+                raise ValueError("too long")
+            return raw
+        number = int(value, 0)
+        if not 0 <= number <= DP_VALUE_MAX[dp_type]:
+            raise ValueError("out of range")
+        return number
     except (ValueError, vol.Invalid) as err:
         raise ServiceValidationError(f"Invalid {dp_type} value: {value!r}") from err
 

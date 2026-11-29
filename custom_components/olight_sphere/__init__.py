@@ -77,6 +77,8 @@ async def async_remove_config_entry_device(
     """Removing a Sphere device factory-resets it (if reachable) and forgets its keys."""
     network = entry.runtime_data
     uuids = {identifier for domain, identifier in device.identifiers if domain == DOMAIN}
+    if network.keys.network_id.hex() in uuids:
+        return False  # the mesh hub device (All Spheres light) goes away with the integration only
     for node in list(network.state.nodes.values()):
         if node.uuid in uuids:
             await network.async_remove_node(node.unicast)

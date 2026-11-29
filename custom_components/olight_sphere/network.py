@@ -85,6 +85,7 @@ class OlightMeshNetwork:
         self._ble: Any = None
         self._bearer: Any = None
         self._connect_lock = asyncio.Lock()
+        self._provision_lock = asyncio.Lock()  # one provisioning at a time: each takes next_unicast
         self._listeners: list[Callable[[], None]] = []
         self._unsubs: list[CALLBACK_TYPE] = []
         self._connect_task: asyncio.Task | None = None
@@ -153,7 +154,9 @@ class OlightMeshNetwork:
 
     @property
     def connected(self) -> bool:
-        return self._bearer is not None
+        # connected_address is set only once notifications and the proxy filter are in place, so a
+        # command racing an in-progress connect waits on the connect lock instead of sending early.
+        return self._bearer is not None and self.connected_address is not None
 
     def is_available(self, unicast: int) -> bool:
         """Seen recently, and connected (or only briefly disconnected while reconnecting)."""
@@ -257,6 +260,7 @@ class OlightMeshNetwork:
         await self._async_close()
         for sphere in self.spheres.values():
             sphere.close()
+        self.client.close()
         await self.async_save()  # flush the sequence number reservation
 
     def _register_bluetooth_callback(self) -> CALLBACK_TYPE:
@@ -379,7 +383,7 @@ class OlightMeshNetwork:
         return infos
 
     def _schedule_connect(self, delay: float) -> None:
-        if self._stopping or self.connected:
+        if self._stopping or self.connected or not self.state.nodes:  # nothing to connect to yet
             return
         if self._connect_task is not None and not self._connect_task.done():
             return
@@ -457,9 +461,9 @@ class OlightMeshNetwork:
         self._notify()
 
     @callback
-    def _on_disconnected(self, _client: Any) -> None:
-        if self._ble is None:
-            return
+    def _on_disconnected(self, client: Any) -> None:
+        if self._ble is None or (client is not None and client is not self._ble):
+            return  # already closed, or a late callback from an earlier (failed) connection
         self._ble = self._bearer = None
         address, self.connected_address = self.connected_address, None
         if not self.keep_connected:
@@ -526,6 +530,15 @@ class OlightMeshNetwork:
         ble_device = bluetooth.async_ble_device_from_address(self.hass, address, connectable=True)
         if ble_device is None:
             raise HomeAssistantError(f"{address} is not reachable from a connectable Bluetooth adapter or proxy")
+        async with self._provision_lock:
+            self._busy += 1  # keep an on-demand link from idling out during the 30 s setup window
+            try:
+                return await self._async_provision(ble_device, address, device_uuid, name)
+            finally:
+                self._busy -= 1
+                self._touch()
+
+    async def _async_provision(self, ble_device: Any, address: str, device_uuid: bytes, name: str) -> NodeInfo:
         unicast = self.state.next_unicast
         ble = await establish_connection(BleakClientWithServiceCache, ble_device, name, max_attempts=3)
         try:
@@ -541,6 +554,8 @@ class OlightMeshNetwork:
                 await ble.disconnect()
 
         # The Sphere unprovisions itself ~30 s after Provisioning Complete unless configured in time.
+        # A failed earlier attempt may have used these addresses; the new node's SEQ restarts at 0.
+        self.client.forget_replay(unicast, result.num_elements)
         self.client.device_keys[unicast] = result.device_key
         try:
             await self._async_connect_after_provisioning(address)
@@ -569,6 +584,9 @@ class OlightMeshNetwork:
 
     async def async_remove_node(self, unicast: int) -> None:
         """Factory-reset (best effort) and forget a Sphere."""
+        with contextlib.suppress(MeshNotConnected, *CONNECT_ERRORS):  # on demand: the link is usually closed
+            async with asyncio.timeout(20):  # bounded: device removal must not hang the UI
+                await self.async_ensure_connected()
         if self.connected:
             with contextlib.suppress(MeshTimeout, MeshNotConnected):
                 await self.client.request(
