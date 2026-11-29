@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
 
-from .const import DOMAIN
+from .const import CONF_KEEP_CONNECTED, DOMAIN
 from .network import OlightMeshNetwork
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,10 +47,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: OlightConfigEntry) -> bo
             "The Olight Sphere mesh keys are missing from storage; remove and re-add the integration"
         )
     entry.runtime_data = network
+    network.keep_connected = entry.options.get(CONF_KEEP_CONNECTED, True)
     await async_register_card(hass)
     await network.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: OlightConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: OlightConfigEntry) -> bool:

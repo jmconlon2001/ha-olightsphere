@@ -9,11 +9,18 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import bluetooth
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_ADDRESS
+from homeassistant.core import callback
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig
 
-from .const import DOMAIN, HA_PROVISIONER_ADDRESS, IMPORT_SEQ_MARGIN, NETWORK_UNIQUE_ID
+from .const import CONF_KEEP_CONNECTED, DOMAIN, HA_PROVISIONER_ADDRESS, IMPORT_SEQ_MARGIN, NETWORK_UNIQUE_ID
 from .network import OlightMeshNetwork, mac_from_device_uuid
 from .olight_mesh.proxy import MESH_PROVISIONING_SERVICE
 from .olight_mesh.state import NetworkState
@@ -55,6 +62,11 @@ def imported_state(cli: NetworkState) -> NetworkState:
 
 class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return OlightSphereOptionsFlow()
 
     def __init__(self) -> None:
         self._address: str | None = None
@@ -189,4 +201,17 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="import_cli",
             data_schema=vol.Schema({vol.Required(CONF_KEYS_JSON): TextSelector(TextSelectorConfig(multiline=True))}),
             errors=errors,
+        )
+
+
+class OlightSphereOptionsFlow(OptionsFlow):
+    """Connection mode: always connected (instant updates) or connect on demand (saves battery)."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        current = self.config_entry.options.get(CONF_KEEP_CONNECTED, True)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema({vol.Required(CONF_KEEP_CONNECTED, default=current): bool}),
         )

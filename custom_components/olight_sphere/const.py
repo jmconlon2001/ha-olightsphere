@@ -21,6 +21,10 @@ LINK_FAILURES_BEFORE_RESET = 2  # consecutive failed keepalives/refreshes before
 AVAILABILITY_TIMEOUT = timedelta(minutes=15)
 RECONNECT_GRACE = timedelta(seconds=90)  # stay "available" while reconnecting after a brief drop
 RECONNECT_BACKOFF = (2, 5, 15, 30, 60, 120)
+IDLE_DISCONNECT = 60.0  # seconds; "connect on demand" mode closes the link after this much idle time
+
+CONF_KEEP_CONNECTED = "keep_connected"
+ISSUE_NO_CONTACT = "no_contact"
 
 MANUFACTURER = "Olight"
 MODEL = "Sphere"

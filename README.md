@@ -116,6 +116,15 @@ Known data points: 7 countdown (s), 101 countdown remaining (s), 102 scene, 103 
 
 ## Connection behaviour
 
+Option: Settings > Devices & services > Olight Sphere > Configure > Always connected (default on).
+
+- On: one GATT connection stays open. Status changes from the lamps arrive immediately.
+- Off: the integration connects for commands and for the 5-minute refresh, then closes the link
+  after 60 seconds idle. This frees the proxy slot. Changes made on the lamp appear at the next
+  refresh.
+
+In both modes:
+
 - The integration connects to the Sphere with the strongest signal that advertises this network's
   Network ID (service `0x1828`).
 - A keepalive (Generic OnOff Get) runs every 60 seconds. Two consecutive failures close the link
@@ -127,6 +136,8 @@ Known data points: 7 countdown (s), 101 countdown remaining (s), 102 scene, 103 
 - A command that gets no response rebuilds the link and retries once.
 - Every Sphere is fully refreshed every 5 minutes. Status messages the lamps send in between are
   applied immediately.
+- If no Sphere responds for 15 minutes, a repair issue (`olight_sphere.no_contact`) appears under
+  Settings > Repairs. It clears when a Sphere responds.
 
 ## Removal
 
