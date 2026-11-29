@@ -1,17 +1,28 @@
 {
   "domain": "olight_sphere",
   "name": "Olight Sphere",
+  "after_dependencies": [
+    "frontend",
+    "http"
+  ],
   "bluetooth": [
-    { "connectable": true, "service_uuid": "00001827-0000-1000-8000-00805f9b34fb" }
+    {
+      "connectable": true,
+      "service_uuid": "00001827-0000-1000-8000-00805f9b34fb"
+    }
   ],
   "codeowners": [],
   "config_flow": true,
-  "dependencies": ["bluetooth_adapters"],
+  "dependencies": [
+    "bluetooth_adapters"
+  ],
   "documentation": "https://github.com/jmconlon2001/ha-olightsphere",
   "integration_type": "hub",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/jmconlon2001/ha-olightsphere/issues",
-  "loggers": ["custom_components.olight_sphere"],
+  "loggers": [
+    "custom_components.olight_sphere"
+  ],
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

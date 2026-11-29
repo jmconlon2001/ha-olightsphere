@@ -113,6 +113,30 @@ automation:
           brightness: 180
 ```
 
+## 🎛️ Effects card
+
+A dashboard card made for the Sphere. Every effect is a big, colourful **one-tap button**, and you
+can **⭐ star your favourites** so they're always one tap away.
+
+<p align="center"><img src="docs/effects-card.png" alt="Effects card: all effects in a light theme, favourites in a dark theme" width="900"></p>
+
+- Live "Playing" highlight on the current effect, an animated orb, a power button and a brightness slider
+- **Favourites follow you:** they're saved to your Home Assistant user, so your phone, tablet and
+  desktop all show the same list
+- Quick **White** and **Colour…** buttons (Colour opens the full colour picker)
+- Uses your theme's colours in light and dark mode, and is keyboard-friendly
+
+**Zero setup:** the integration ships and loads the card itself. On any dashboard, choose
+**Edit → Add card → Olight Sphere Effects**, or add it in YAML:
+
+```yaml
+type: custom:olight-sphere-effects-card
+entity: light.olight_sphere_xxxx
+name: Living room orb      # optional
+default_view: favorites    # or: all
+show_brightness: true
+```
+
 ## 📡 Requirements
 
 - Home Assistant **2025.2 or newer**, with the Bluetooth integration set up.
@@ -183,6 +207,7 @@ logger:
 - [x] On/off, brightness, colour, white mode, 25 scenes
 - [x] Battery, countdown, sleep mode, identify
 - [x] Self-healing connection with proxy failover
+- [x] Effects card with one-tap buttons and favourites
 - [ ] DIY / custom scenes
 - [ ] Button-press events (for automations and Bash-A-Mole-style games)
 - [ ] Charging state

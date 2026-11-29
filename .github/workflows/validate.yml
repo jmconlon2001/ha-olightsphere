@@ -15,6 +15,10 @@ jobs:
       - run: pip install -r requirements_test.txt
       - run: ruff check . && ruff format --check .
       - run: pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test tests/frontend/*.test.mjs
 
   hassfest:
     runs-on: ubuntu-latest

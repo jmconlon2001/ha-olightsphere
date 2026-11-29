@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import logging
+from pathlib import Path
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -11,9 +15,29 @@ from homeassistant.helpers import device_registry as dr
 from .const import DOMAIN
 from .network import OlightMeshNetwork
 
+_LOGGER = logging.getLogger(__name__)
+
 PLATFORMS = [Platform.LIGHT, Platform.SENSOR, Platform.SWITCH, Platform.NUMBER, Platform.BUTTON]
+CARD_FILE = Path(__file__).parent / "frontend" / "olight-sphere-effects-card.js"
+CARD_URL = f"/{DOMAIN}/olight-sphere-effects-card.js"
+DATA_CARD_REGISTERED = f"{DOMAIN}_card_registered"
 
 type OlightConfigEntry = ConfigEntry[OlightMeshNetwork]
+
+
+async def async_register_card(hass: HomeAssistant) -> None:
+    """Serve the effects card and load it on every dashboard (no manual resource needed)."""
+    if hass.data.get(DATA_CARD_REGISTERED) or hass.http is None or "frontend" not in hass.config.components:
+        return
+    from homeassistant.components.frontend import add_extra_js_url
+    from homeassistant.components.http import StaticPathConfig
+
+    content = await hass.async_add_executor_job(CARD_FILE.read_bytes)
+    version = hashlib.sha256(content).hexdigest()[:8]  # cache-busting: browsers fetch new versions at once
+    await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(CARD_FILE), True)])
+    add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+    hass.data[DATA_CARD_REGISTERED] = True
+    _LOGGER.debug("Registered Olight Sphere effects card at %s?v=%s", CARD_URL, version)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: OlightConfigEntry) -> bool:
@@ -23,6 +47,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OlightConfigEntry) -> bo
             "The Olight Sphere mesh keys are missing from storage; remove and re-add the integration"
         )
     entry.runtime_data = network
+    await async_register_card(hass)
     await network.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
