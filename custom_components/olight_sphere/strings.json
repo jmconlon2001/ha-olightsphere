@@ -6,14 +6,15 @@
         "title": "Olight Sphere",
         "menu_options": {
           "pick_device": "Pair a nearby Sphere",
-          "import_cli": "Import a network from the bench CLI (keys.json)"
+          "import_cli": "Import a network from the bench CLI (keys.json)",
+          "import_cli_nodes": "Add Spheres paired by the bench CLI (keys.json)"
         }
       },
       "bluetooth_confirm": {
-        "description": "Pair {name} with Home Assistant? The Sphere must be factory-reset (Olight app: Restore factory settings) and blinking. After pairing, the Olight app can no longer control it."
+        "description": "Pair {name} with Home Assistant? The Sphere must be in pairing mode (flashing green): new, or factory-reset in the Olight app. To enter pairing mode, turn it on and press the switch 3 or more times. After pairing, the Olight app can no longer control it."
       },
       "pick_device": {
-        "description": "Choose a factory-reset Sphere that is in pairing mode.",
+        "description": "Choose a Sphere in pairing mode (flashing green).",
         "data": {
           "address": "Sphere"
         }
@@ -23,20 +24,31 @@
         "data": {
           "keys_json": "keys.json contents"
         }
+      },
+      "import_cli_nodes": {
+        "description": "Paste the contents of keys.json written by tools/olight_cli.py. It must use this network's keys. Spheres in it that Home Assistant does not know yet are added. Use this when no Bluetooth proxy can pair a Sphere but a computer can.",
+        "data": {
+          "keys_json": "keys.json contents"
+        }
       }
     },
     "progress": {
       "provision": "Pairing the Sphere and configuring it. This takes about 15 seconds; keep it close to a Bluetooth proxy."
     },
     "error": {
-      "invalid_keys": "That is not a valid keys.json file."
+      "invalid_keys": "That is not a valid keys.json file.",
+      "invalid_keys_or_network": "That is not a valid keys.json file for this network. Pair the Sphere with the CLI using this network's keys.",
+      "address_conflict": "A Sphere in keys.json uses mesh address {address}, which Home Assistant already assigned. Pair it again with the CLI using a free address: olight_cli.py provision --unicast 0x0100."
     },
     "abort": {
       "already_configured": "This network is already configured.",
-      "no_devices_found": "No Sphere in pairing mode was found. Factory-reset it in the Olight app, turn off Bluetooth on your phone, and make sure a connectable Bluetooth adapter or ESPHome proxy (active: true) is nearby.",
+      "no_devices_found": "No Sphere in pairing mode was found. Turn the Sphere on and press its switch 3 or more times until it flashes green (or factory-reset it in the Olight app), turn off Bluetooth on your phone, and make sure a connectable Bluetooth adapter or ESPHome proxy (active: true) is nearby.",
       "not_supported": "This Bluetooth Mesh device is not an Olight Sphere.",
       "device_added": "The Sphere was added to your Olight Sphere mesh.",
-      "provision_failed": "Pairing failed: {error}. Wait until the Sphere blinks in pairing mode again (about 30 seconds) and retry."
+      "provision_failed": "Pairing failed: {error}. Put the Sphere in pairing mode again (press the switch 3 or more times until it flashes green) and retry. If it keeps failing, pair it with the bench CLI and use Add Spheres paired by the bench CLI.",
+      "no_new_nodes": "keys.json has no Spheres that Home Assistant does not already have.",
+      "nodes_added": "Added {count} Sphere(s). The integration reloads to create their entities.",
+      "not_loaded": "The Olight Sphere integration is not loaded. Fix or reload it first."
     }
   },
   "entity": {

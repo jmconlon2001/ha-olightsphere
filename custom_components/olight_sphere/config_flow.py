@@ -24,7 +24,7 @@ from homeassistant.helpers.selector import TextSelector, TextSelectorConfig
 from .const import CONF_KEEP_CONNECTED, DOMAIN, HA_PROVISIONER_ADDRESS, IMPORT_SEQ_MARGIN, NETWORK_UNIQUE_ID
 from .network import OlightMeshNetwork, mac_from_device_uuid
 from .olight_mesh.proxy import MESH_PROVISIONING_SERVICE
-from .olight_mesh.state import NetworkState
+from .olight_mesh.state import NetworkState, NodeInfo
 from .olight_mesh.tuya_vendor import is_olight_sphere
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,6 +61,32 @@ def imported_state(cli: NetworkState) -> NetworkState:
             node.address = mac
         node.name = node.name or default_name(mac)
     return state
+
+
+class AddressConflictError(ValueError):
+    """A CLI-paired Sphere uses mesh addresses that Home Assistant already gave to another Sphere."""
+
+
+def nodes_to_adopt(ha: NetworkState, cli: NetworkState) -> list[NodeInfo]:
+    """Spheres in a bench CLI keys.json that this network does not have yet, ready to add.
+
+    Raises ValueError if keys.json belongs to another network, AddressConflictError on overlapping addresses.
+    """
+    if cli.net_key.lower() != ha.net_key.lower() or cli.app_key.lower() != ha.app_key.lower():
+        raise ValueError("different network")
+    known = {node.uuid for node in ha.nodes.values()}
+    taken = [(n.unicast, n.unicast + n.elements) for n in ha.nodes.values()]
+    taken.append((ha.provisioner_address, ha.provisioner_address + 1))
+    adopted = []
+    for node in imported_state(cli).nodes.values():
+        if node.uuid in known:
+            continue
+        start, end = node.unicast, node.unicast + node.elements
+        if any(start < t_end and t_start < end for t_start, t_end in taken):
+            raise AddressConflictError(f"0x{node.unicast:04X}")
+        taken.append((start, end))
+        adopted.append(node)
+    return adopted
 
 
 class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -124,7 +150,7 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
     # ------------------------------------------------------------------ manual
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        options = ["pick_device"] if self._network_entry() else ["pick_device", "import_cli"]
+        options = ["pick_device", "import_cli_nodes"] if self._network_entry() else ["pick_device", "import_cli"]
         return self.async_show_menu(step_id="user", menu_options=options)
 
     async def async_step_pick_device(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -217,6 +243,40 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="import_cli",
             data_schema=vol.Schema({vol.Required(CONF_KEYS_JSON): TextSelector(TextSelectorConfig(multiline=True))}),
             errors=errors,
+        )
+
+    async def async_step_import_cli_nodes(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Add Spheres that tools/olight_cli.py paired into this network (useful when no proxy reaches them)."""
+        entry = self._network_entry()
+        if entry is None:
+            return await self.async_step_import_cli()
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="not_loaded")
+        errors: dict[str, str] = {}
+        placeholders = {"address": ""}
+        if user_input is not None:
+            network: OlightMeshNetwork = entry.runtime_data
+            try:
+                cli = NetworkState.from_dict(json.loads(user_input[CONF_KEYS_JSON]))
+                for node in cli.nodes.values():
+                    bytes.fromhex(node.device_key)
+                nodes = nodes_to_adopt(network.state, cli)
+            except AddressConflictError as err:
+                errors["base"] = "address_conflict"
+                placeholders["address"] = str(err)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                errors["base"] = "invalid_keys_or_network"
+            else:
+                if not nodes:
+                    return self.async_abort(reason="no_new_nodes")
+                await network.async_adopt_nodes(nodes)
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(reason="nodes_added", description_placeholders={"count": str(len(nodes))})
+        return self.async_show_form(
+            step_id="import_cli_nodes",
+            data_schema=vol.Schema({vol.Required(CONF_KEYS_JSON): TextSelector(TextSelectorConfig(multiline=True))}),
+            errors=errors,
+            description_placeholders=placeholders,
         )
 
 

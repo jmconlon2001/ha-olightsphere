@@ -225,6 +225,8 @@ async def cmd_provision(args, state: NetworkState) -> None:
         prov = Provisioner(bearer.send)
         bearer.set_handler(prov.handle_proxy_message)
         await bearer.start()
+        if args.unicast is not None:  # e.g. a range Home Assistant will not use; see README
+            state.next_unicast = max(state.next_unicast, args.unicast)
         unicast = state.next_unicast
         result = await prov.provision(
             net_key=bytes.fromhex(state.net_key), key_index=0, iv_index=state.iv_index, unicast=unicast
@@ -397,6 +399,11 @@ def main() -> None:
     s = sub.add_parser("scan")
     s.add_argument("--timeout", type=float, default=8.0)
     s = sub.add_parser("provision")
+    s.add_argument(
+        "--unicast",
+        type=lambda v: int(v, 0),
+        help="lowest mesh address to assign (e.g. 0x0100), so it cannot collide with Home Assistant's allocations",
+    )
     s.add_argument("address", nargs="?")
     s.add_argument("--timeout", type=float, default=10.0)
     for name in ("on", "off", "read", "identify", "reset"):

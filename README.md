@@ -54,14 +54,33 @@ Manual: copy `custom_components/olight_sphere` to `config/custom_components/`, t
 
 ## Pair a Sphere
 
-1. In the Olight app, open the Sphere and select Restore factory settings. The lamp blinks.
+1. Put the Sphere in pairing mode. It flashes green for 3 minutes.
+   - New Sphere: charge it to unlock it. Turn it on, then press the switch 3 or more times.
+   - Sphere used with the Olight app: open it in the app and select Restore factory settings.
 2. Turn off Bluetooth on the phone. A Sphere accepts one GATT connection at a time.
 3. In Home Assistant, open Settings > Devices & services. Accept the discovered Olight Sphere.
+   Without a discovery card: Add integration > Olight Sphere > Pair a nearby Sphere.
 
 Pairing takes about 15 seconds. Repeat for each Sphere. All Spheres join the same network.
 
-If pairing fails, wait about 30 seconds for the lamp to return to pairing mode, then retry. The
-Sphere discards an incomplete pairing after about 30 seconds.
+If pairing fails, put the Sphere in pairing mode again and retry. The discovery card reappears
+after a failed attempt. The Sphere discards an incomplete pairing after about 30 seconds.
+
+### Pair with a computer when no proxy can
+
+Pairing needs a direct GATT connection to the Sphere. If every proxy fails (`timeout waiting for
+provisioning PDU 0x01`, `ESP_GATT_ERROR`), pair it from a computer with the bench CLI, using the
+network's keys, then add it to Home Assistant:
+
+1. Get a `keys.json` with this network's keys: the file the network was imported from, or a copy
+   of `data` from `config/.storage/olight_sphere.network` with `provisioner_address` set to `1`
+   and `nodes` set to `{}`. The CLI and Home Assistant must use different source addresses.
+2. `python tools/olight_cli.py provision --unicast 0x0100`. The address range keeps clear of the
+   addresses Home Assistant assigns.
+3. Add integration > Olight Sphere > Add Spheres paired by the bench CLI. Paste `keys.json`.
+
+Home Assistant adds the Spheres it does not know and reloads. It rejects a `keys.json` from a
+different network, and nodes whose addresses overlap a Sphere it already has.
 
 ### Import a network from the bench CLI
 

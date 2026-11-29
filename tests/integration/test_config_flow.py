@@ -158,3 +158,58 @@ async def test_discovery_dismissed_when_paired_via_stored_keys_only(hass):
         DOMAIN, context={"source": config_entries.SOURCE_BLUETOOTH}, data=service_info()
     )
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "already_configured"
+
+
+def _cli_copy(ha: NetworkState) -> NetworkState:
+    """keys.json as the bench CLI would have it: same keys, its own source address, macOS BLE ids."""
+    cli = NetworkState.from_dict(ha.to_dict())
+    cli.provisioner_address = 0x0001
+    for node in cli.nodes.values():
+        node.address = "00000000-1111-2222-3333-444455556666"
+    return cli
+
+
+async def _import_nodes(hass, keys_json: str):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert "import_cli_nodes" in result["menu_options"]
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "import_cli_nodes"})
+    return await hass.config_entries.flow.async_configure(result["flow_id"], {"keys_json": keys_json})
+
+
+async def test_add_spheres_paired_by_cli(hass, setup_sphere):
+    from .conftest import SECOND_UUID
+
+    entry, _ = setup_sphere
+    network = entry.runtime_data
+    cli = _cli_copy(network.state)
+    cli.add_node(NodeInfo(0x0100, DEVICE_KEY.hex(), SECOND_UUID.hex(), "AAAAAAAA-0000-0000-0000-000000000000", 6))
+
+    result = await _import_nodes(hass, json.dumps(cli.to_dict()))
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "nodes_added"
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    network = hass.config_entries.async_get_entry(entry.entry_id).runtime_data
+    added = network.state.node(0x0100)
+    assert added is not None and added.address == "AA:BB:CC:DD:EE:FF" and added.name == "Olight Sphere EEFF"
+    assert network.state.next_unicast == 0x0106  # HA never hands out the CLI's addresses
+    assert network.state.provisioner_address == 0x0002
+    assert hass.states.get("light.olight_sphere_eeff") is not None
+
+    # Importing the same keys.json again adds nothing.
+    result = await _import_nodes(hass, json.dumps(cli.to_dict()))
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "no_new_nodes"
+
+
+async def test_add_cli_spheres_rejects_other_network_and_address_conflicts(hass, setup_sphere):
+    from .conftest import SECOND_UUID
+
+    entry, _ = setup_sphere
+    other = NetworkState.create()
+    result = await _import_nodes(hass, json.dumps(other.to_dict()))
+    assert result["errors"] == {"base": "invalid_keys_or_network"}
+
+    cli = _cli_copy(entry.runtime_data.state)
+    cli.add_node(NodeInfo(0x0012, DEVICE_KEY.hex(), SECOND_UUID.hex(), "AA:BB:CC:DD:EE:FF", 6))  # overlaps 0x0010+6
+    result = await _import_nodes(hass, json.dumps(cli.to_dict()))
+    assert result["errors"] == {"base": "address_conflict"}
+    assert entry.runtime_data.state.node(0x0012) is None

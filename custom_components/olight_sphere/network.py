@@ -582,6 +582,13 @@ class OlightMeshNetwork:
                     raise
                 await asyncio.sleep(1.0)
 
+    async def async_adopt_nodes(self, nodes: list[NodeInfo]) -> None:
+        """Store Spheres another provisioner (the bench CLI) paired into this network. Reload to use them."""
+        for node in nodes:
+            self.state.add_node(node)
+            self.state.next_unicast = max(self.state.next_unicast, node.unicast + node.elements)
+        await self.async_save()
+
     async def async_remove_node(self, unicast: int) -> None:
         """Factory-reset (best effort) and forget a Sphere."""
         with contextlib.suppress(MeshNotConnected, *CONNECT_ERRORS):  # on demand: the link is usually closed
