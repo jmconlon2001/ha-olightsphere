@@ -10,6 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.olight_sphere.const import DOMAIN, NETWORK_UNIQUE_ID
 from custom_components.olight_sphere.network import MeshNotConnected, OlightMeshNetwork
+from custom_components.olight_sphere.olight_mesh.proxy import ProxyType
 from custom_components.olight_sphere.olight_mesh.state import NetworkState, NodeInfo
 
 from ..sim_sphere import FakeSphere
@@ -48,12 +49,24 @@ def bluetooth_mocks(mock_bluetooth_adapters):
             raise RuntimeError("no nodes")
         for n in self.state.nodes.values():
             sim = sims.get(n.unicast)
+            if sim is not None and sim.device_key != bytes.fromhex(n.device_key):
+                sim = None
             if sim is None:
                 sim = sims[n.unicast] = FakeSphere(self.keys, n.unicast, bytes.fromhex(n.device_key))
                 sim.app_key = bytes.fromhex(self.state.app_key)
             sim.client = self.client
         target = sims[node.unicast]
-        self._bearer = SimpleNamespace(send=target.receive)
+
+        async def radio(proxy_type, data):
+            # Proxy configuration is answered by the connected Sphere; mesh traffic reaches every Sphere.
+            if proxy_type == ProxyType.CONFIG:
+                await target.receive(proxy_type, data)
+                return
+            for unicast in [n.unicast for n in self.state.nodes.values()]:
+                if unicast in sims:
+                    await sims[unicast].receive(proxy_type, data)
+
+        self._bearer = SimpleNamespace(send=radio)
         self._ble = SimpleNamespace(disconnect=_async_noop)
         self.connected_address = node.address
         self._last_seen[node.unicast] = __import__("time").monotonic()
@@ -89,6 +102,22 @@ def network_state_with_sphere() -> NetworkState:
 async def setup_sphere(hass, bluetooth_mocks):
     """A loaded config entry with one paired Sphere, connected via a simulated proxy."""
     await OlightMeshNetwork.async_create(hass, network_state_with_sphere())
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=NETWORK_UNIQUE_ID, title="Olight Sphere mesh", data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return entry, bluetooth_mocks
+
+
+SECOND_UUID = bytes.fromhex("aabbccddeeff5014") + b"tnlelbzb"
+
+
+@pytest.fixture
+async def setup_two_spheres(hass, bluetooth_mocks):
+    state = network_state_with_sphere()
+    unicast = state.allocate(6)
+    state.add_node(NodeInfo(unicast, DEVICE_KEY.hex(), SECOND_UUID.hex(), "AA:BB:CC:DD:EE:FF", 6, "Olight Sphere EEFF"))
+    await OlightMeshNetwork.async_create(hass, state)
     entry = MockConfigEntry(domain=DOMAIN, unique_id=NETWORK_UNIQUE_ID, title="Olight Sphere mesh", data={})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)

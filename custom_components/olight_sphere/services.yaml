@@ -1,0 +1,40 @@
+write_dp:
+  target:
+    entity:
+      integration: olight_sphere
+      domain: light
+  fields:
+    dp:
+      required: true
+      example: 104
+      selector:
+        number:
+          min: 1
+          max: 255
+          mode: box
+    type:
+      required: true
+      example: bool
+      selector:
+        select:
+          options:
+            - bool
+            - value
+            - enum
+            - raw
+    value:
+      required: true
+      example: "1"
+      selector:
+        text:
+
+read_dps:
+  target:
+    entity:
+      integration: olight_sphere
+      domain: light
+  fields:
+    dps:
+      example: "[7, 101, 102, 103, 104, 105]"
+      selector:
+        object:

@@ -39,7 +39,7 @@ from .olight_mesh.models import Op, access_message
 from .olight_mesh.network import NetworkKeys
 from .olight_mesh.provisioning import Provisioner
 from .olight_mesh.proxy import MESH_PROXY_SERVICE, FilterType, ProxyType, set_filter_type
-from .olight_mesh.sphere import Sphere, configure_new_sphere
+from .olight_mesh.sphere import Sphere, SphereGroup, configure_new_sphere
 from .olight_mesh.state import NetworkState, NodeInfo
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ class OlightMeshNetwork:
         )
         self.client.add_listener(self._on_mesh_message)
         self.spheres: dict[int, Sphere] = {}
+        self.group = SphereGroup(self.client, lambda: list(self.spheres.values()))
         self.connected_address: str | None = None
         self._last_seen: dict[int, float] = {}
         self._ble: Any = None
@@ -402,21 +403,29 @@ class OlightMeshNetwork:
     # ------------------------------------------------------------------ commands
 
     async def async_command(self, unicast: int, func: Callable[[Sphere], Awaitable[None]]) -> None:
-        """Run a command; if the Sphere doesn't answer, rebuild the link once and retry."""
+        """Run a command on one Sphere; if it doesn't answer, rebuild the link once and retry."""
         sphere = self.spheres[unicast]
+        await self._async_run(lambda: func(sphere), f"Olight Sphere 0x{unicast:04X}")
+        self._last_seen[unicast] = time.monotonic()
+        self._notify()
+
+    async def async_group_command(self, func: Callable[[SphereGroup], Awaitable[None]]) -> None:
+        """Broadcast a command to every Sphere at once."""
+        await self._async_run(lambda: func(self.group), "The Olight Sphere mesh")
+        self._notify()
+
+    async def _async_run(self, call: Callable[[], Awaitable[None]], label: str) -> None:
         for attempt in range(2):
             await self.async_ensure_connected()
             try:
-                await func(sphere)
+                await call()
                 break
             except (MeshTimeout, MeshNotConnected) as err:
                 if attempt == 1:
-                    raise HomeAssistantError(f"Olight Sphere 0x{unicast:04X} did not respond") from err
+                    raise HomeAssistantError(f"{label} did not respond") from err
                 if self.connected:
-                    await self._async_reset_link(f"command to 0x{unicast:04X} not answered")
-        self._last_seen[unicast] = time.monotonic()
+                    await self._async_reset_link(f"{label} did not answer a command")
         self._link_failures = 0
-        self._notify()
 
     # ------------------------------------------------------------------ provisioning
 

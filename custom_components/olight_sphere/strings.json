@@ -14,11 +14,15 @@
       },
       "pick_device": {
         "description": "Choose a factory-reset Sphere that is in pairing mode.",
-        "data": { "address": "Sphere" }
+        "data": {
+          "address": "Sphere"
+        }
       },
       "import_cli": {
         "description": "Paste the contents of keys.json written by tools/olight_cli.py. Spheres paired with the CLI keep working without a reset.",
-        "data": { "keys_json": "keys.json contents" }
+        "data": {
+          "keys_json": "keys.json contents"
+        }
       }
     },
     "progress": {
@@ -36,7 +40,50 @@
     }
   },
   "entity": {
-    "switch": { "sleep_mode": { "name": "Sleep mode" } },
-    "number": { "countdown": { "name": "Countdown" } }
+    "switch": {
+      "sleep_mode": {
+        "name": "Sleep mode"
+      }
+    },
+    "number": {
+      "countdown": {
+        "name": "Countdown"
+      }
+    },
+    "light": {
+      "all_spheres": {
+        "name": "All Spheres"
+      }
+    }
+  },
+  "services": {
+    "write_dp": {
+      "name": "Write data point",
+      "description": "Advanced: write a raw Tuya data point to a Sphere (or every Sphere, when targeting All Spheres).",
+      "fields": {
+        "dp": {
+          "name": "Data point",
+          "description": "Data point number, e.g. 104 for sleep mode."
+        },
+        "type": {
+          "name": "Type",
+          "description": "bool, value (4-byte number), enum (1-byte number) or raw (hex)."
+        },
+        "value": {
+          "name": "Value",
+          "description": "true/false, a number (0x.. allowed), or hex bytes for raw."
+        }
+      }
+    },
+    "read_dps": {
+      "name": "Read data points",
+      "description": "Advanced: read Tuya data points from a Sphere and return them as a response.",
+      "fields": {
+        "dps": {
+          "name": "Data points",
+          "description": "List of data point numbers. Defaults to those the Olight app reads."
+        }
+      }
+    }
   }
 }
