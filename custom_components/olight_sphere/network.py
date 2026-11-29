@@ -1,0 +1,398 @@
+"""Mesh network manager: stored keys, the GATT proxy connection and the Sphere objects.
+
+One persistent GATT connection to any Sphere advertising our Network ID reaches every Sphere,
+because the lamps relay mesh traffic. Connections go through Home Assistant's Bluetooth stack,
+so they work via local adapters and ESPHome Bluetooth proxies alike.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from bleak.exc import BleakError
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from homeassistant.components import bluetooth
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
+
+from .const import (
+    AVAILABILITY_TIMEOUT,
+    HA_PROVISIONER_ADDRESS,
+    POLL_INTERVAL,
+    RECONNECT_BACKOFF,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
+from .olight_mesh.bearer import GattBearer
+from .olight_mesh.client import MeshClient, MeshTimeout
+from .olight_mesh.models import Op, access_message
+from .olight_mesh.network import NetworkKeys
+from .olight_mesh.provisioning import Provisioner
+from .olight_mesh.proxy import MESH_PROXY_SERVICE, FilterType, ProxyType, set_filter_type
+from .olight_mesh.sphere import Sphere, configure_new_sphere
+from .olight_mesh.state import NetworkState, NodeInfo
+
+_LOGGER = logging.getLogger(__name__)
+
+PROXY_ADV_NETWORK_ID = 0x00
+PROXY_ADV_NODE_IDENTITY = 0x01
+CONNECT_ERRORS = (BleakError, TimeoutError, OSError, MeshTimeout, RuntimeError)
+
+
+class MeshNotConnected(HomeAssistantError):
+    """No GATT proxy connection to the mesh."""
+
+
+def mac_from_device_uuid(device_uuid: bytes) -> str:
+    """Tuya Device UUIDs start with the node's MAC address."""
+    return ":".join(f"{b:02X}" for b in device_uuid[:6])
+
+
+class OlightMeshNetwork:
+    def __init__(self, hass: HomeAssistant, store: Store, state: NetworkState) -> None:
+        self.hass = hass
+        self.store = store
+        self.state = state
+        state.on_reserve = self._schedule_save
+        self.keys = NetworkKeys.from_net_key(bytes.fromhex(state.net_key))
+        self.client = MeshClient(
+            net_keys=self.keys,
+            app_key=bytes.fromhex(state.app_key),
+            iv_index=state.iv_index,
+            address=state.provisioner_address,
+            seq_source=state.next_seq,
+            send=self._send,
+        )
+        self.client.add_listener(self._on_mesh_message)
+        self.spheres: dict[int, Sphere] = {}
+        self.connected_address: str | None = None
+        self._last_seen: dict[int, float] = {}
+        self._ble: Any = None
+        self._bearer: Any = None
+        self._connect_lock = asyncio.Lock()
+        self._listeners: list[Callable[[], None]] = []
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._connect_task: asyncio.Task | None = None
+        self._attempt = 0
+        self._stopping = False
+        for node in state.nodes.values():
+            self._add_sphere(node)
+
+    # ------------------------------------------------------------------ construction / storage
+
+    @staticmethod
+    def _store(hass: HomeAssistant) -> Store:
+        return Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
+
+    @classmethod
+    async def async_load(cls, hass: HomeAssistant) -> OlightMeshNetwork | None:
+        store = cls._store(hass)
+        if (data := await store.async_load()) is None:
+            return None
+        return cls(hass, store, NetworkState.from_dict(data))
+
+    @classmethod
+    async def async_create(cls, hass: HomeAssistant, state: NetworkState | None = None) -> OlightMeshNetwork:
+        if state is None:
+            state = NetworkState.create()
+            state.provisioner_address = HA_PROVISIONER_ADDRESS
+        store = cls._store(hass)
+        await store.async_save(state.to_dict())
+        return cls(hass, store, state)
+
+    @classmethod
+    async def async_remove_storage(cls, hass: HomeAssistant) -> None:
+        await cls._store(hass).async_remove()
+
+    async def async_save(self) -> None:
+        await self.store.async_save(self.state.to_dict())
+
+    @callback
+    def _schedule_save(self) -> None:
+        self.store.async_delay_save(self.state.to_dict, 0)
+
+    def _add_sphere(self, node: NodeInfo) -> None:
+        self.client.device_keys[node.unicast] = bytes.fromhex(node.device_key)
+        sphere = Sphere(self.client, node.unicast)
+        sphere.add_update_callback(self._notify)
+        self.spheres[node.unicast] = sphere
+
+    def node_by_address(self, address: str) -> NodeInfo | None:
+        address = address.upper()
+        return next((n for n in self.state.nodes.values() if n.address.upper() == address), None)
+
+    # ------------------------------------------------------------------ state for entities
+
+    @property
+    def connected(self) -> bool:
+        return self._bearer is not None
+
+    def is_available(self, unicast: int) -> bool:
+        seen = self._last_seen.get(unicast)
+        return self.connected and seen is not None and time.monotonic() - seen < AVAILABILITY_TIMEOUT.total_seconds()
+
+    @callback
+    def add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+
+    @callback
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    def _on_mesh_message(self, src: int, dst: int, opcode: int, params: bytes) -> None:
+        for node in self.state.nodes.values():
+            if node.unicast <= src < node.unicast + node.elements:
+                self._last_seen[node.unicast] = time.monotonic()
+                return
+
+    # ------------------------------------------------------------------ lifecycle
+
+    async def async_start(self) -> None:
+        self._stopping = False
+        self._unsubs.append(self._register_bluetooth_callback())
+        self._unsubs.append(async_track_time_interval(self.hass, self._async_poll, POLL_INTERVAL))
+        self._schedule_connect(0)
+
+    async def async_stop(self) -> None:
+        self._stopping = True
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        if self._connect_task is not None:
+            self._connect_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._connect_task
+        await self._async_close()
+        for sphere in self.spheres.values():
+            sphere.close()
+        await self.async_save()  # flush the sequence number reservation
+
+    def _register_bluetooth_callback(self) -> CALLBACK_TYPE:
+        return bluetooth.async_register_callback(
+            self.hass,
+            self._async_on_advertisement,
+            bluetooth.BluetoothCallbackMatcher(service_uuid=MESH_PROXY_SERVICE, connectable=True),
+            bluetooth.BluetoothScanningMode.PASSIVE,
+        )
+
+    @callback
+    def _async_on_advertisement(self, service_info: Any, change: Any) -> None:
+        if not self._is_our_proxy(service_info):
+            return
+        if (node := self.node_by_address(service_info.address)) is not None:
+            self._last_seen[node.unicast] = time.monotonic()
+        if not self.connected:
+            self._schedule_connect(0)
+
+    async def _async_poll(self, _now: Any = None) -> None:
+        if self.connected:
+            await self.async_refresh_all()
+        else:
+            self._schedule_connect(0)
+
+    async def async_refresh_all(self) -> None:
+        for unicast, sphere in list(self.spheres.items()):
+            try:
+                await sphere.refresh()
+            except (MeshTimeout, MeshNotConnected) as err:
+                _LOGGER.debug("Refresh of Sphere 0x%04X failed: %s", unicast, err)
+        self._notify()
+
+    # ------------------------------------------------------------------ connection
+
+    def _is_our_proxy(self, service_info: Any, prefer: str | None = None) -> bool:
+        data = service_info.service_data.get(MESH_PROXY_SERVICE)
+        if not data:
+            return False
+        if data[0] == PROXY_ADV_NETWORK_ID:
+            return bytes(data[1:9]) == self.keys.network_id
+        if data[0] == PROXY_ADV_NODE_IDENTITY:  # advertised for ~60 s right after provisioning
+            address = service_info.address.upper()
+            return address == (prefer or "").upper() or self.node_by_address(address) is not None
+        return False
+
+    def _proxy_candidates(self, prefer: str | None = None) -> list[Any]:
+        infos = [
+            info
+            for info in bluetooth.async_discovered_service_info(self.hass, connectable=True)
+            if self._is_our_proxy(info, prefer)
+        ]
+        infos.sort(key=lambda info: (info.address.upper() != (prefer or "").upper(), -info.rssi))
+        return infos
+
+    def _schedule_connect(self, delay: float) -> None:
+        if self._stopping or self.connected:
+            return
+        if self._connect_task is not None and not self._connect_task.done():
+            return
+        self._connect_task = self.hass.async_create_background_task(
+            self._async_connect_loop(delay), "olight_sphere_connect"
+        )
+
+    async def _async_connect_loop(self, delay: float) -> None:
+        if delay:
+            await asyncio.sleep(delay)
+        while not self._stopping and not self.connected:
+            try:
+                await self.async_ensure_connected()
+            except (MeshNotConnected, *CONNECT_ERRORS) as err:
+                wait = RECONNECT_BACKOFF[min(self._attempt, len(RECONNECT_BACKOFF) - 1)]
+                self._attempt += 1
+                _LOGGER.debug("Mesh connect failed (%s); retrying in %s s", err, wait)
+                await asyncio.sleep(wait)
+                continue
+            self._attempt = 0
+            await self.async_refresh_all()
+            return
+
+    async def async_ensure_connected(self, prefer: str | None = None) -> None:
+        if self.connected:
+            return
+        async with self._connect_lock:
+            if self.connected:
+                return
+            await self._async_open(prefer)
+
+    async def _async_open(self, prefer: str | None = None) -> None:
+        candidates = self._proxy_candidates(prefer)
+        if not candidates:
+            raise MeshNotConnected(
+                "No Olight Sphere of this mesh is in range of a connectable Bluetooth adapter or proxy"
+            )
+        last_err: Exception | None = None
+        for info in candidates[:3]:
+            try:
+                await self._async_connect_to(info)
+                return
+            except CONNECT_ERRORS as err:
+                last_err = err
+                _LOGGER.debug("Connecting to mesh proxy %s failed: %s", info.address, err)
+                await self._async_close()
+        raise MeshNotConnected(f"Could not connect to the Olight Sphere mesh: {last_err}")
+
+    async def _async_connect_to(self, info: Any) -> None:
+        ble_device = bluetooth.async_ble_device_from_address(self.hass, info.address, connectable=True) or info.device
+        ble = await establish_connection(
+            BleakClientWithServiceCache,
+            ble_device,
+            f"Olight Sphere {info.address}",
+            disconnected_callback=self._on_disconnected,
+            max_attempts=3,
+        )
+        bearer = GattBearer(ble, handler=self.client.handle_proxy_message)
+        self._ble, self._bearer = ble, bearer
+        await bearer.start()
+        await self.client.send_proxy_config(set_filter_type(FilterType.REJECT_LIST))
+        self.connected_address = info.address
+        if (node := self.node_by_address(info.address)) is not None:
+            self._last_seen[node.unicast] = time.monotonic()
+        _LOGGER.debug("Connected to Olight Sphere mesh via %s", info.address)
+        self._notify()
+
+    @callback
+    def _on_disconnected(self, _client: Any) -> None:
+        if self._ble is None:
+            return
+        _LOGGER.debug("Disconnected from Olight Sphere mesh proxy %s", self.connected_address)
+        self._ble = self._bearer = None
+        self.connected_address = None
+        self._notify()
+        self._schedule_connect(RECONNECT_BACKOFF[0])
+
+    async def _async_close(self) -> None:
+        ble, self._ble, self._bearer = self._ble, None, None
+        self.connected_address = None
+        if ble is not None:
+            with contextlib.suppress(Exception):
+                await ble.disconnect()
+
+    async def _send(self, proxy_type: ProxyType, data: bytes) -> None:
+        bearer = self._bearer
+        if bearer is None:
+            raise MeshNotConnected("Not connected to the Olight Sphere mesh")
+        try:
+            await bearer.send(proxy_type, data)
+        except (BleakError, OSError) as err:
+            raise MeshNotConnected(f"Bluetooth write failed: {err}") from err
+
+    # ------------------------------------------------------------------ commands
+
+    async def async_command(self, unicast: int, func: Callable[[Sphere], Awaitable[None]]) -> None:
+        sphere = self.spheres[unicast]
+        await self.async_ensure_connected()
+        try:
+            await func(sphere)
+        except MeshTimeout as err:
+            raise HomeAssistantError(f"Olight Sphere 0x{unicast:04X} did not respond") from err
+        self._last_seen[unicast] = time.monotonic()
+        self._notify()
+
+    # ------------------------------------------------------------------ provisioning
+
+    async def async_provision(self, address: str, device_uuid: bytes, name: str) -> NodeInfo:
+        """Provision an unprovisioned Sphere into this network and run the Olight setup sequence."""
+        ble_device = bluetooth.async_ble_device_from_address(self.hass, address, connectable=True)
+        if ble_device is None:
+            raise HomeAssistantError(f"{address} is not reachable from a connectable Bluetooth adapter or proxy")
+        unicast = self.state.next_unicast
+        ble = await establish_connection(BleakClientWithServiceCache, ble_device, name, max_attempts=3)
+        try:
+            bearer = GattBearer(ble, provisioning=True)
+            provisioner = Provisioner(bearer.send)
+            bearer.set_handler(provisioner.handle_proxy_message)
+            await bearer.start()
+            result = await provisioner.provision(
+                net_key=self.keys.net_key, key_index=0, iv_index=self.state.iv_index, unicast=unicast
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                await ble.disconnect()
+
+        # The Sphere unprovisions itself ~30 s after Provisioning Complete unless configured in time.
+        self.client.device_keys[unicast] = result.device_key
+        try:
+            await self._async_connect_after_provisioning(address)
+            await configure_new_sphere(self.client, unicast)
+        except BaseException:
+            self.client.device_keys.pop(unicast, None)
+            raise
+        self.state.allocate(result.num_elements)
+        node = NodeInfo(unicast, result.device_key.hex(), device_uuid.hex(), address, result.num_elements, name)
+        self.state.add_node(node)
+        await self.async_save()
+        self._add_sphere(node)
+        self._last_seen[unicast] = time.monotonic()
+        return node
+
+    async def _async_connect_after_provisioning(self, address: str, timeout: float = 20.0) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                await self.async_ensure_connected(prefer=address)
+                return
+            except (MeshNotConnected, *CONNECT_ERRORS):
+                if time.monotonic() > deadline:
+                    raise
+                await asyncio.sleep(1.0)
+
+    async def async_remove_node(self, unicast: int) -> None:
+        """Factory-reset (best effort) and forget a Sphere."""
+        if self.connected:
+            with contextlib.suppress(MeshTimeout, MeshNotConnected):
+                await self.client.request(
+                    unicast, access_message(Op.NODE_RESET), Op.NODE_RESET_STATUS, device_key=True, timeout=4.0
+                )
+        if (sphere := self.spheres.pop(unicast, None)) is not None:
+            sphere.close()
+        self.client.device_keys.pop(unicast, None)
+        self.state.remove_node(unicast)
+        await self.async_save()

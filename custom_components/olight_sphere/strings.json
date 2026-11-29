@@ -1,0 +1,42 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Olight Sphere",
+        "menu_options": {
+          "pick_device": "Pair a nearby Sphere",
+          "import_cli": "Import a network from the bench CLI (keys.json)"
+        }
+      },
+      "bluetooth_confirm": {
+        "description": "Pair {name} with Home Assistant? The Sphere must be factory-reset (Olight app: Restore factory settings) and blinking. After pairing, the Olight app can no longer control it."
+      },
+      "pick_device": {
+        "description": "Choose a factory-reset Sphere that is in pairing mode.",
+        "data": { "address": "Sphere" }
+      },
+      "import_cli": {
+        "description": "Paste the contents of keys.json written by tools/olight_cli.py. Spheres paired with the CLI keep working without a reset.",
+        "data": { "keys_json": "keys.json contents" }
+      }
+    },
+    "progress": {
+      "provision": "Pairing the Sphere and configuring it. This takes about 15 seconds; keep it close to a Bluetooth proxy."
+    },
+    "error": {
+      "invalid_keys": "That is not a valid keys.json file."
+    },
+    "abort": {
+      "already_configured": "This network is already configured.",
+      "no_devices_found": "No Sphere in pairing mode was found. Factory-reset it in the Olight app, turn off Bluetooth on your phone, and make sure a connectable Bluetooth adapter or ESPHome proxy (active: true) is nearby.",
+      "not_supported": "This Bluetooth Mesh device is not an Olight Sphere.",
+      "device_added": "The Sphere was added to your Olight Sphere mesh.",
+      "provision_failed": "Pairing failed: {error}. Wait until the Sphere blinks in pairing mode again (about 30 seconds) and retry."
+    }
+  },
+  "entity": {
+    "switch": { "sleep_mode": { "name": "Sleep mode" } },
+    "number": { "countdown": { "name": "Countdown" } }
+  }
+}
