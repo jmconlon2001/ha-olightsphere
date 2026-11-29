@@ -12,7 +12,7 @@
 
 const CARD_TAG = "olight-sphere-effects-card";
 const FAVORITES_KEY = "olight_sphere_effect_favorites";
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 
 // Decorative swatches for the Sphere's built-in scenes (unknown effects get a hue from their name).
 const SWATCHES = {
