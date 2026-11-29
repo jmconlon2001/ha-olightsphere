@@ -168,3 +168,57 @@ async def test_provisioning_no_oob():
 @pytest.mark.parametrize("brightness", [1, 128, 255])
 def test_brightness_roundtrip(brightness):
     assert tv.lightness_to_brightness(tv.brightness_to_lightness(brightness)) == brightness
+
+
+async def test_group_broadcast_reaches_every_sphere_once_per_command():
+    from custom_components.olight_sphere.olight_mesh.sphere import SphereGroup
+
+    keys = NetworkKeys.from_net_key(NET_KEY)
+    sims = [FakeSphere(keys, 0x0010, DEV_KEY), FakeSphere(keys, 0x0016, DEV_KEY)]
+    seq = itertools.count(1)
+
+    async def radio(proxy_type, data):  # the mesh relays every network PDU to every node
+        for sim in sims:
+            await sim.receive(proxy_type, data)
+
+    client = MeshClient(
+        net_keys=keys,
+        app_key=APP_KEY,
+        iv_index=0,
+        address=CLIENT_ADDR,
+        seq_source=lambda: next(seq),
+        send=radio,
+        seg_retry_interval=0.05,
+        ack_delay=0.01,
+    )
+    for sim in sims:
+        sim.client, sim.app_key = client, APP_KEY
+    lamps = [Sphere(client, sim.address) for sim in sims]
+    group = SphereGroup(client, lambda: lamps)
+
+    await group.set_power(True)
+    await group.set_scene(29)  # Christmas on every lamp
+    await asyncio.sleep(0.05)
+    assert all(sim.on and sim.dps[102][1] == 29 for sim in sims)
+    assert all(lamp.state.mode == Mode.SCENE and lamp.state.scene == 29 for lamp in lamps)
+
+    await group.set_colour(0x5555, 0xFFFF, 0x8000)
+    await asyncio.sleep(0.05)
+    assert all(sim.hsl == (0x8000, 0x5555, 0xFFFF) and sim.dps[102][1] == 7 for sim in sims)
+
+    await group.set_white(0x3000)
+    await group.set_lightness(0x2000)  # all white -> one broadcast Lightness Set
+    await asyncio.sleep(0.05)
+    assert all(sim.lightness == 0x2000 for sim in sims)
+
+    await group.set_power(False)
+    await asyncio.sleep(0.05)
+    assert not any(sim.on for sim in sims) and not any(lamp.state.on for lamp in lamps)
+
+
+async def test_read_dps_returns_only_reported_points():
+    client, sphere = make_pair()
+    sphere.app_key = APP_KEY
+    lamp = Sphere(client, SPHERE_ADDR)
+    result = await lamp.read_dps((103, 106), settle=0.05)
+    assert {dp: v.value for dp, v in result.items()} == {103: 80}  # 106 unsupported -> absent

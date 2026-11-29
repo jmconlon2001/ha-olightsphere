@@ -25,7 +25,9 @@ from .models import (
     parse_lightness_status,
     parse_onoff_status,
 )
+from .network import ALL_NODES
 from .tuya_vendor import (
+    APP_READ_DPS,
     OP_READ,
     OP_STATUS,
     OP_WRITE,
@@ -318,8 +320,20 @@ class Sphere:
             )
         else:
             await self.client.request(self.unicast, access_message(Op.HSL_GET), Op.HSL_STATUS, timeout=3.0, attempts=2)
+        await self._read(APP_READ_DPS, settle, timeout)
+
+    async def read_dps(
+        self, dps: tuple[int, ...] = APP_READ_DPS, settle: float = 0.8, timeout: float = 4.0
+    ) -> dict[int, DpValue]:
+        """Read specific data points; returns those the lamp reported (unsupported ones are absent)."""
+        for dp in dps:
+            self.state.dps.pop(dp, None)
+        await self._read(dps, settle, timeout)
+        return {dp: self.state.dps[dp] for dp in dps if dp in self.state.dps}
+
+    async def _read(self, dps: tuple[int, ...], settle: float, timeout: float) -> None:
         self._dp_event.clear()
-        await self.client.send_access(self.unicast, access_message(OP_READ, read_payload()))
+        await self.client.send_access(self.unicast, access_message(OP_READ, read_payload(tuple(dps))))
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         wait = timeout
@@ -335,3 +349,73 @@ class Sphere:
         await self.client.request(
             self.unicast, attention_set(seconds), Op.ATTENTION_STATUS, device_key=False, timeout=3.0
         )
+
+
+class SphereGroup:
+    """Broadcast commands to every Sphere at once, so all lamps change in the same instant.
+
+    Messages go to the all-nodes address; every Sphere answers with its own status, which the
+    per-Sphere listeners apply. Each message is sent twice (same TID) for reliability.
+    """
+
+    def __init__(self, client: MeshClient, members: Callable[[], list[Sphere]], address: int = ALL_NODES) -> None:
+        self.client = client
+        self._members = members
+        self.address = address
+
+    @property
+    def members(self) -> list[Sphere]:
+        return self._members()
+
+    async def _broadcast(self, access: bytes, repeats: int = 2) -> None:
+        for i in range(repeats):
+            await self.client.send_access(self.address, access)
+            if i < repeats - 1:
+                await asyncio.sleep(0.15)
+
+    async def _vendor(self, payload: bytes) -> None:
+        await self._broadcast(access_message(OP_WRITE, payload))
+
+    async def set_power(self, on: bool) -> None:
+        await self._broadcast(onoff_set(on, self.client.next_tid()))
+        for sphere in self.members:
+            sphere.state.on = on
+
+    async def set_scene(self, scene: int) -> None:
+        if any(s.state.mode == Mode.WHITE for s in self.members):
+            await self._vendor(work_mode_payload(colour=True))
+        await self._vendor(write_payload((Dp.SCENE, DpType.ENUM, scene)))
+        for sphere in self.members:
+            sphere.state.mode = Mode.SCENE if scene != SCENE_STATIC else Mode.COLOUR
+            sphere.state.scene = scene
+            sphere.state.on = True
+
+    async def set_colour(self, hue: int, saturation: int, lightness: int) -> None:
+        if any(s.state.mode == Mode.WHITE for s in self.members):
+            await self._vendor(work_mode_payload(colour=True))
+        if any(s.state.mode != Mode.COLOUR for s in self.members):
+            await self._vendor(write_payload((Dp.SCENE, DpType.ENUM, SCENE_STATIC)))
+        await self._broadcast(hsl_set(lightness, hue, saturation, self.client.next_tid()))
+        for sphere in self.members:
+            st = sphere.state
+            st.mode, st.scene, st.on = Mode.COLOUR, SCENE_STATIC, True
+            st.lightness, st.hue, st.saturation = lightness, hue, saturation
+
+    async def set_white(self, lightness: int) -> None:
+        await self._vendor(work_mode_payload(colour=False))
+        await self._broadcast(lightness_set(lightness, self.client.next_tid()))
+        for sphere in self.members:
+            sphere.state.mode, sphere.state.lightness, sphere.state.on = Mode.WHITE, lightness, True
+
+    async def set_lightness(self, lightness: int) -> None:
+        """Dim every lamp, keeping each one's own mode and colour."""
+        members = self.members
+        if members and all(s.state.mode == Mode.WHITE for s in members):
+            await self._broadcast(lightness_set(lightness, self.client.next_tid()))
+            for sphere in members:
+                sphere.state.lightness = lightness
+            return
+        await asyncio.gather(*(sphere.set_lightness(lightness) for sphere in members))
+
+    async def write_dp(self, dp: int, dp_type: DpType, value: int | bool | bytes) -> None:
+        await self._vendor(write_payload((dp, dp_type, value)))
