@@ -99,6 +99,11 @@ class OlightMeshNetwork:
         return cls(hass, store, NetworkState.from_dict(data))
 
     @classmethod
+    async def async_load_state(cls, hass: HomeAssistant) -> NetworkState | None:
+        data = await cls._store(hass).async_load()
+        return None if data is None else NetworkState.from_dict(data)
+
+    @classmethod
     async def async_create(cls, hass: HomeAssistant, state: NetworkState | None = None) -> OlightMeshNetwork:
         if state is None:
             state = NetworkState.create()

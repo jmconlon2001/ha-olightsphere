@@ -65,6 +65,15 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # ------------------------------------------------------------------ helpers
 
+    async def _known_device_uuids(self) -> set[str]:
+        """Device UUIDs already paired into our network (loaded entry, or stored keys)."""
+        entry = self._network_entry()
+        if entry is not None and entry.state is ConfigEntryState.LOADED:
+            state = entry.runtime_data.state
+        elif (state := await OlightMeshNetwork.async_load_state(self.hass)) is None:
+            return set()
+        return {node.uuid for node in state.nodes.values()}
+
     def _network_entry(self) -> ConfigEntry | None:
         return next(
             (e for e in self._async_current_entries(include_ignore=False) if e.unique_id == NETWORK_UNIQUE_ID),
@@ -79,6 +88,9 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="not_supported")
         await self.async_set_unique_id(device_uuid.hex())
         self._abort_if_unique_id_configured()
+        # HA keeps discoveries around: a Sphere seen in pairing mode earlier may since have been paired.
+        if device_uuid.hex() in await self._known_device_uuids():
+            return self.async_abort(reason="already_configured")
         self._address, self._device_uuid = discovery_info.address, device_uuid
         self.context["title_placeholders"] = {"name": default_name(discovery_info.address)}
         return await self.async_step_bluetooth_confirm()
@@ -90,6 +102,8 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_show_form(
                 step_id="bluetooth_confirm", description_placeholders={"name": default_name(self._address)}
             )
+        if self._device_uuid is not None and self._device_uuid.hex() in await self._known_device_uuids():
+            return self.async_abort(reason="already_configured")
         return await self.async_step_provision()
 
     # ------------------------------------------------------------------ manual
@@ -105,7 +119,7 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(self._device_uuid.hex(), raise_on_progress=False)
             self._abort_if_unique_id_configured()
             return await self.async_step_provision()
-        current = self._async_current_ids(include_ignore=False)
+        current = self._async_current_ids(include_ignore=False) | await self._known_device_uuids()
         for info in bluetooth.async_discovered_service_info(self.hass, connectable=True):
             device_uuid = sphere_device_uuid(info)
             if device_uuid is not None and device_uuid.hex() not in current:

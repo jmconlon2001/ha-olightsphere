@@ -127,3 +127,22 @@ async def test_import_cli_keys(hass, hass_storage):
     stored = hass_storage["olight_sphere.network"]["data"]
     assert stored["provisioner_address"] == 0x0002 and stored["net_key"] == cli.net_key
     assert stored["nodes"]["0x0010"]["address"] == SPHERE_MAC
+
+
+async def test_discovery_of_already_paired_sphere_is_dismissed(hass, setup_sphere):
+    """HA keeps old discoveries; one for a Sphere that is now in our network must not re-pair it."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_BLUETOOTH}, data=service_info()
+    )
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "already_configured"
+
+
+async def test_discovery_dismissed_when_paired_via_stored_keys_only(hass):
+    """Same check before the entry is loaded, using the stored network keys."""
+    from .conftest import network_state_with_sphere
+
+    await OlightMeshNetwork.async_create(hass, network_state_with_sphere())
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_BLUETOOTH}, data=service_info()
+    )
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "already_configured"
