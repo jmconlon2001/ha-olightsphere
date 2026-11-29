@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.olight_sphere.config_flow import REDISCOVER_DELAY
 from custom_components.olight_sphere.const import DOMAIN, NETWORK_UNIQUE_ID
 from custom_components.olight_sphere.network import OlightMeshNetwork
 from custom_components.olight_sphere.olight_mesh.proxy import MESH_PROVISIONING_SERVICE
@@ -84,14 +88,22 @@ async def test_provision_failure_aborts_with_reason(hass):
     async def boom(self, address, device_uuid, name):
         raise TimeoutError("no answer")
 
-    with patch.object(OlightMeshNetwork, "async_provision", boom):
+    with (
+        patch.object(OlightMeshNetwork, "async_provision", boom),
+        patch("custom_components.olight_sphere.config_flow.bluetooth.async_rediscover_address") as rediscover,
+    ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": config_entries.SOURCE_BLUETOOTH}, data=service_info()
         )
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
         result = await _finish_progress(hass, result)
-    assert result["type"] is FlowResultType.ABORT and result["reason"] == "provision_failed"
-    assert not hass.config_entries.async_entries(DOMAIN)
+        assert result["type"] is FlowResultType.ABORT and result["reason"] == "provision_failed"
+        assert not hass.config_entries.async_entries(DOMAIN)
+        # The discovery card comes back so the user can retry without restarting HA.
+        rediscover.assert_not_called()
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=REDISCOVER_DELAY + 1))
+        await hass.async_block_till_done()
+        rediscover.assert_called_once_with(hass, SPHERE_MAC)
 
 
 async def test_manual_pick_device(hass):

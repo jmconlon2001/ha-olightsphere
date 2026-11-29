@@ -18,6 +18,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig
 
 from .const import CONF_KEEP_CONNECTED, DOMAIN, HA_PROVISIONER_ADDRESS, IMPORT_SEQ_MARGIN, NETWORK_UNIQUE_ID
@@ -27,6 +28,8 @@ from .olight_mesh.state import NetworkState
 from .olight_mesh.tuya_vendor import is_olight_sphere
 
 _LOGGER = logging.getLogger(__name__)
+
+REDISCOVER_DELAY = 2  # seconds; lets the failed flow finish before a new discovery flow starts
 
 CONF_KEYS_JSON = "keys_json"
 ENTRY_TITLE = "Olight Sphere mesh"
@@ -179,6 +182,16 @@ class OlightSphereConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=ENTRY_TITLE, data={})
 
     async def async_step_provision_failed(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        # HA's Bluetooth matcher fires once per device while its advertisement is unchanged, so after a
+        # failed pairing the discovery card would not come back. Ask for it again once this flow is gone.
+        if self._address is not None:
+            address = self._address
+
+            @callback
+            def _rediscover(_now: Any) -> None:
+                bluetooth.async_rediscover_address(self.hass, address)
+
+            async_call_later(self.hass, REDISCOVER_DELAY, _rediscover)
         return self.async_abort(reason="provision_failed", description_placeholders={"error": self._error})
 
     # ------------------------------------------------------------------ import from bench CLI
