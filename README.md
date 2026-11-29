@@ -13,6 +13,10 @@ It uses no cloud service, Tuya gateway or Olight app.
 Home Assistant creates and owns the mesh network. A Sphere paired with Home Assistant no longer
 works with the Olight app until it is factory-reset.
 
+If this integration is useful to you, you can support its development:
+
+<a href="https://buymeacoffee.com/jmconlon2001"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="50"></a>
+
 ## Entities
 
 Per Sphere:
@@ -200,7 +204,11 @@ Layout:
 
 ## Support
 
-To support development: [buymeacoffee.com/jmconlon2001](https://buymeacoffee.com/jmconlon2001).
+Development and the reverse engineering behind this integration are done in spare time. Support it at
+[buymeacoffee.com/jmconlon2001](https://buymeacoffee.com/jmconlon2001), or use the Sponsor button
+at the top of the GitHub repository.
+
+<a href="https://buymeacoffee.com/jmconlon2001"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="50"></a>
 
 ## References
 
