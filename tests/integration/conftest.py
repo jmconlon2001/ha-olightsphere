@@ -25,6 +25,16 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 
 
 @pytest.fixture(autouse=True)
+def skip_bluetooth_stack(hass):
+    """Treat HA's bluetooth components as loaded: every Bluetooth call we make is mocked anyway.
+
+    On Linux CI, really setting up `bluetooth` opens a BlueZ management socket, which the test
+    harness blocks (it works on macOS, which has no such socket).
+    """
+    hass.config.components.update({"bluetooth", "bluetooth_adapters"})
+
+
+@pytest.fixture(autouse=True)
 def bluetooth_mocks(mock_bluetooth_adapters):
     """No real Bluetooth: no advertisement callbacks; 'connecting' wires up FakeSphere nodes."""
     sims: dict[int, FakeSphere] = {}
