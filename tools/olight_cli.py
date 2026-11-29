@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 from bleak import BleakClient, BleakScanner  # noqa: E402
 from bleak.backends.device import BLEDevice  # noqa: E402
 from bleak.backends.scanner import AdvertisementData  # noqa: E402
+from bleak.exc import BleakError  # noqa: E402
 from olight_mesh import tuya_vendor as tv  # noqa: E402
 from olight_mesh.bearer import GattBearer  # noqa: E402
 from olight_mesh.client import MeshClient  # noqa: E402
@@ -128,6 +129,17 @@ async def find_proxy(prefer: str | None, timeout: float = 15.0) -> BLEDevice:
     sys.exit("No provisioned Sphere (mesh proxy) found nearby")
 
 
+async def our_proxies(network_id: bytes, timeout: float = 6.0) -> list[tuple[BLEDevice, int]]:
+    """Spheres advertising this network's Network ID, strongest signal first."""
+    found = await BleakScanner.discover(timeout=timeout, return_adv=True, service_uuids=[MESH_PROXY_SERVICE])
+    out = []
+    for dev, adv in found.values():
+        data = adv.service_data.get(MESH_PROXY_SERVICE)
+        if data and data[0] == 0x00 and bytes(data[1:9]) == network_id:
+            out.append((dev, adv.rssi))
+    return sorted(out, key=lambda t: -t[1])
+
+
 # --------------------------------------------------------------------------- connections
 
 
@@ -140,19 +152,22 @@ class ProxySession:
         self.client: MeshClient | None = None
 
     async def __aenter__(self) -> MeshClient:
-        prefer = next(iter(self.state.nodes.values())).address if self.state.nodes else None
-        dev = await find_proxy(prefer)
-        print(f"Connecting to proxy {dev.address} ...")
-        for attempt in range(3):
+        network_id = NetworkKeys.from_net_key(bytes.fromhex(self.state.net_key)).network_id
+        candidates = await our_proxies(network_id)
+        if not candidates:
+            sys.exit("No Sphere of this network is advertising nearby (is HA or a phone holding every one?)")
+        last_exc: Exception | None = None
+        for dev, rssi in candidates:  # strongest first; skip Spheres busy with another connection (e.g. HA)
+            print(f"Connecting to proxy {dev.address} (rssi {rssi}) ...")
             self.ble = BleakClient(dev, timeout=15.0)
             try:
                 await self.ble.connect()
                 break
-            except (TimeoutError, OSError) as exc:
-                if attempt == 2:
-                    raise
-                print(f"Connect failed ({exc!r}); retrying ...")
-                await asyncio.sleep(2)
+            except (TimeoutError, OSError, BleakError) as exc:
+                last_exc = exc
+                print(f"  failed ({exc!r}); trying the next Sphere")
+        else:
+            raise SystemExit(f"Could not connect to any Sphere: {last_exc!r}")
         bearer = GattBearer(self.ble)
         self.client = MeshClient(
             net_keys=NetworkKeys.from_net_key(bytes.fromhex(self.state.net_key)),
