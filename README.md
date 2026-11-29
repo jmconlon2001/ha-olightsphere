@@ -4,6 +4,7 @@
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz)
 ![Home Assistant 2025.2+](https://img.shields.io/badge/Home%20Assistant-2025.2%2B-41BDF5)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/jmconlon2001)
 
 A custom integration that controls Olight Sphere lamps over Bluetooth Mesh. It talks to the lamps
 directly through Home Assistant's Bluetooth stack: a local adapter or ESPHome Bluetooth proxies.
@@ -196,6 +197,10 @@ Layout:
 - `custom_components/olight_sphere/frontend/`: effects card.
 - `tests/`: Mesh Profile sample data, Olight app captures, simulated Sphere, Home Assistant tests.
 - `tools/olight_cli.py`: pair, control and monitor Spheres from a computer.
+
+## Support
+
+To support development: [buymeacoffee.com/jmconlon2001](https://buymeacoffee.com/jmconlon2001).
 
 ## References
 
