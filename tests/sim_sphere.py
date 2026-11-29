@@ -53,9 +53,12 @@ class FakeSphere:
             7: (tv.DpType.VALUE, 0),
         }
         self.filter_type: int | None = None
+        self.muted = False  # simulate a Sphere that stopped answering
 
     # The client's send() goes here.
     async def receive(self, proxy_type: ProxyType, data: bytes) -> None:
+        if self.muted:
+            return
         if proxy_type == ProxyType.CONFIG:
             pdu = decode_network_pdu(self.net_keys, 0, data, nonce_type=NonceType.PROXY)
             if pdu and pdu.transport_pdu[0] == ProxyConfigOpcode.SET_FILTER_TYPE:

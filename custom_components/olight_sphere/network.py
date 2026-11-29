@@ -25,8 +25,11 @@ from homeassistant.helpers.storage import Store
 from .const import (
     AVAILABILITY_TIMEOUT,
     HA_PROVISIONER_ADDRESS,
+    KEEPALIVE_INTERVAL,
+    LINK_FAILURES_BEFORE_RESET,
     POLL_INTERVAL,
     RECONNECT_BACKOFF,
+    RECONNECT_GRACE,
     STORAGE_KEY,
     STORAGE_VERSION,
 )
@@ -82,6 +85,9 @@ class OlightMeshNetwork:
         self._connect_task: asyncio.Task | None = None
         self._attempt = 0
         self._stopping = False
+        self._wake = asyncio.Event()  # interrupts the reconnect back-off when the mesh is seen again
+        self._disconnected_at: float | None = None
+        self._link_failures = 0
         for node in state.nodes.values():
             self._add_sphere(node)
 
@@ -140,8 +146,14 @@ class OlightMeshNetwork:
         return self._bearer is not None
 
     def is_available(self, unicast: int) -> bool:
+        """Seen recently, and connected (or only briefly disconnected while reconnecting)."""
+        now = time.monotonic()
         seen = self._last_seen.get(unicast)
-        return self.connected and seen is not None and time.monotonic() - seen < AVAILABILITY_TIMEOUT.total_seconds()
+        if seen is None or now - seen > AVAILABILITY_TIMEOUT.total_seconds():
+            return False
+        if self.connected:
+            return True
+        return self._disconnected_at is not None and now - self._disconnected_at < RECONNECT_GRACE.total_seconds()
 
     @callback
     def add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
@@ -165,6 +177,7 @@ class OlightMeshNetwork:
         self._stopping = False
         self._unsubs.append(self._register_bluetooth_callback())
         self._unsubs.append(async_track_time_interval(self.hass, self._async_poll, POLL_INTERVAL))
+        self._unsubs.append(async_track_time_interval(self.hass, self._async_keepalive, KEEPALIVE_INTERVAL))
         self._schedule_connect(0)
 
     async def async_stop(self) -> None:
@@ -196,6 +209,7 @@ class OlightMeshNetwork:
         if (node := self.node_by_address(service_info.address)) is not None:
             self._last_seen[node.unicast] = time.monotonic()
         if not self.connected:
+            self._wake.set()  # a sleeping back-off retries now
             self._schedule_connect(0)
 
     async def _async_poll(self, _now: Any = None) -> None:
@@ -205,12 +219,60 @@ class OlightMeshNetwork:
             self._schedule_connect(0)
 
     async def async_refresh_all(self) -> None:
+        ok = 0
         for unicast, sphere in list(self.spheres.items()):
             try:
                 await sphere.refresh()
+                ok += 1
             except (MeshTimeout, MeshNotConnected) as err:
                 _LOGGER.debug("Refresh of Sphere 0x%04X failed: %s", unicast, err)
+        if self.spheres:
+            await self._async_record_link_result(ok > 0, "no Sphere answered a refresh")
         self._notify()
+
+    def _keepalive_target(self) -> int | None:
+        """The Sphere we are connected through (cheapest to reach), else any Sphere."""
+        if self.connected_address and (node := self.node_by_address(self.connected_address)) is not None:
+            return node.unicast
+        return next(iter(self.spheres), None)
+
+    async def _async_keepalive(self, _now: Any = None) -> None:
+        """Prove the link works; a GATT link can look connected while nothing gets through."""
+        if not self.connected:
+            self._wake.set()
+            self._schedule_connect(0)
+            return
+        if (unicast := self._keepalive_target()) is None:
+            return
+        try:
+            params = await self.client.request(
+                unicast, access_message(Op.ONOFF_GET), Op.ONOFF_STATUS, timeout=4.0, attempts=2
+            )
+        except (MeshTimeout, MeshNotConnected) as err:
+            _LOGGER.debug("Keepalive to Sphere 0x%04X failed: %s", unicast, err)
+            await self._async_record_link_result(False, "keepalive not answered")
+            return
+        self.spheres[unicast].state.apply(Op.ONOFF_STATUS, params)
+        await self._async_record_link_result(True, "")
+        self._notify()
+
+    async def _async_record_link_result(self, ok: bool, reason: str) -> None:
+        if ok:
+            self._link_failures = 0
+            return
+        self._link_failures += 1
+        if self._link_failures >= LINK_FAILURES_BEFORE_RESET and self.connected:
+            await self._async_reset_link(reason)
+
+    async def _async_reset_link(self, reason: str) -> None:
+        _LOGGER.warning(
+            "Olight Sphere mesh link via %s stopped responding (%s); reconnecting", self.connected_address, reason
+        )
+        self._link_failures = 0
+        self._disconnected_at = time.monotonic()
+        await self._async_close()
+        self._notify()
+        self._schedule_connect(0)
 
     # ------------------------------------------------------------------ connection
 
@@ -245,7 +307,9 @@ class OlightMeshNetwork:
 
     async def _async_connect_loop(self, delay: float) -> None:
         if delay:
-            await asyncio.sleep(delay)
+            self._wake.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), delay)
         while not self._stopping and not self.connected:
             try:
                 await self.async_ensure_connected()
@@ -253,7 +317,9 @@ class OlightMeshNetwork:
                 wait = RECONNECT_BACKOFF[min(self._attempt, len(RECONNECT_BACKOFF) - 1)]
                 self._attempt += 1
                 _LOGGER.debug("Mesh connect failed (%s); retrying in %s s", err, wait)
-                await asyncio.sleep(wait)
+                self._wake.clear()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), wait)
                 continue
             self._attempt = 0
             await self.async_refresh_all()
@@ -300,16 +366,20 @@ class OlightMeshNetwork:
         self.connected_address = info.address
         if (node := self.node_by_address(info.address)) is not None:
             self._last_seen[node.unicast] = time.monotonic()
-        _LOGGER.debug("Connected to Olight Sphere mesh via %s", info.address)
+        was_down = self._disconnected_at is not None
+        self._disconnected_at = None
+        self._link_failures = 0
+        (_LOGGER.info if was_down else _LOGGER.debug)("Connected to Olight Sphere mesh via %s", info.address)
         self._notify()
 
     @callback
     def _on_disconnected(self, _client: Any) -> None:
         if self._ble is None:
             return
-        _LOGGER.debug("Disconnected from Olight Sphere mesh proxy %s", self.connected_address)
+        _LOGGER.info("Disconnected from Olight Sphere mesh proxy %s; reconnecting", self.connected_address)
         self._ble = self._bearer = None
         self.connected_address = None
+        self._disconnected_at = time.monotonic()
         self._notify()
         self._schedule_connect(RECONNECT_BACKOFF[0])
 
@@ -332,13 +402,20 @@ class OlightMeshNetwork:
     # ------------------------------------------------------------------ commands
 
     async def async_command(self, unicast: int, func: Callable[[Sphere], Awaitable[None]]) -> None:
+        """Run a command; if the Sphere doesn't answer, rebuild the link once and retry."""
         sphere = self.spheres[unicast]
-        await self.async_ensure_connected()
-        try:
-            await func(sphere)
-        except MeshTimeout as err:
-            raise HomeAssistantError(f"Olight Sphere 0x{unicast:04X} did not respond") from err
+        for attempt in range(2):
+            await self.async_ensure_connected()
+            try:
+                await func(sphere)
+                break
+            except (MeshTimeout, MeshNotConnected) as err:
+                if attempt == 1:
+                    raise HomeAssistantError(f"Olight Sphere 0x{unicast:04X} did not respond") from err
+                if self.connected:
+                    await self._async_reset_link(f"command to 0x{unicast:04X} not answered")
         self._last_seen[unicast] = time.monotonic()
+        self._link_failures = 0
         self._notify()
 
     # ------------------------------------------------------------------ provisioning

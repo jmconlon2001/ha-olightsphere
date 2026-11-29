@@ -9,7 +9,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.olight_sphere.const import DOMAIN, NETWORK_UNIQUE_ID
-from custom_components.olight_sphere.network import OlightMeshNetwork
+from custom_components.olight_sphere.network import MeshNotConnected, OlightMeshNetwork
 from custom_components.olight_sphere.olight_mesh.state import NetworkState, NodeInfo
 
 from ..sim_sphere import FakeSphere
@@ -37,9 +37,12 @@ def skip_bluetooth_stack(hass):
 @pytest.fixture(autouse=True)
 def bluetooth_mocks(mock_bluetooth_adapters):
     """No real Bluetooth: no advertisement callbacks; 'connecting' wires up FakeSphere nodes."""
-    sims: dict[int, FakeSphere] = {}
+    sims = SimRegistry()
 
     async def fake_open(self: OlightMeshNetwork, prefer=None):
+        sims.opens += 1
+        if sims.fail_open:
+            raise MeshNotConnected("simulated: no proxy in range")
         node = next(iter(self.state.nodes.values()), None)
         if node is None:
             raise RuntimeError("no nodes")
@@ -61,6 +64,13 @@ def bluetooth_mocks(mock_bluetooth_adapters):
         patch.object(OlightMeshNetwork, "_async_open", fake_open),
     ):
         yield sims
+
+
+class SimRegistry(dict):
+    """FakeSphere per unicast, plus knobs for connection behaviour."""
+
+    fail_open = False  # simulate "no Sphere in range"
+    opens = 0  # number of connection attempts
 
 
 async def _async_noop(*args, **kwargs):

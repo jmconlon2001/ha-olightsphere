@@ -15,8 +15,11 @@ STORAGE_VERSION = 1
 HA_PROVISIONER_ADDRESS = 0x0002
 IMPORT_SEQ_MARGIN = 10_000  # skip ahead of the CLI's sequence numbers on import
 
-POLL_INTERVAL = timedelta(minutes=5)
+POLL_INTERVAL = timedelta(minutes=5)  # full state refresh of every Sphere
+KEEPALIVE_INTERVAL = timedelta(seconds=60)  # cheap OnOff Get that proves the link still works
+LINK_FAILURES_BEFORE_RESET = 2  # consecutive failed keepalives/refreshes before forcing a reconnect
 AVAILABILITY_TIMEOUT = timedelta(minutes=15)
+RECONNECT_GRACE = timedelta(seconds=90)  # stay "available" while reconnecting after a brief drop
 RECONNECT_BACKOFF = (2, 5, 15, 30, 60, 120)
 
 MANUFACTURER = "Olight"
