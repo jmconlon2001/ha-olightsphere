@@ -17,7 +17,14 @@ from .network import OlightMeshNetwork
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.LIGHT, Platform.SENSOR, Platform.SWITCH, Platform.NUMBER, Platform.BUTTON]
+PLATFORMS = [
+    Platform.LIGHT,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+    Platform.SWITCH,
+    Platform.NUMBER,
+    Platform.BUTTON,
+]
 CARD_FILE = Path(__file__).parent / "frontend" / "olight-sphere-effects-card.js"
 CARD_URL = f"/{DOMAIN}/olight-sphere-effects-card.js"
 DATA_CARD_REGISTERED = f"{DOMAIN}_card_registered"

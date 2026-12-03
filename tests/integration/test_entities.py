@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from homeassistant.components.light import ColorMode
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.olight_sphere.const import CHARGING_TIMEOUT
 from custom_components.olight_sphere.olight_mesh import tuya_vendor as tv
-from custom_components.olight_sphere.olight_mesh.models import Op
+from custom_components.olight_sphere.olight_mesh.models import Op, access_message
 
 LIGHT = "light.olight_sphere_5566"
 
@@ -92,3 +97,23 @@ async def test_countdown_rounds_up_while_running(hass, setup_sphere):
         entry.runtime_data._notify()
         await hass.async_block_till_done()
         assert hass.states.get(countdown).state == minutes
+
+
+async def test_charging_follows_group_battery_reports(hass, setup_sphere):
+    """Charging turns on with a battery report published to a group, and off once they stop."""
+    entry, sims = setup_sphere
+    charging = entity_id(hass, "binary_sensor", "charging")
+    assert charging == "binary_sensor.olight_sphere_5566_charging"  # named "Charging" by device class
+    assert hass.states.get(charging).state == "off"
+
+    report = access_message(tv.OP_STATUS, b"\x01" + tv.encode_dp(tv.Dp.BATTERY, tv.DpType.VALUE, 96))
+    sims[0x0010]._send_access(0xD000, report, False)
+    await hass.async_block_till_done()
+    assert hass.states.get(charging).state == "on"
+    assert hass.states.get(entity_id(hass, "sensor", "battery")).state == "96"
+
+    lamp = entry.runtime_data.spheres[0x0010]
+    lamp.last_battery_publish -= CHARGING_TIMEOUT.total_seconds() + 1  # reports stopped
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done()
+    assert hass.states.get(charging).state == "off"

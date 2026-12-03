@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -25,7 +26,7 @@ from .models import (
     parse_lightness_status,
     parse_onoff_status,
 )
-from .network import ALL_NODES
+from .network import ALL_NODES, is_group
 from .tuya_vendor import (
     APP_READ_DPS,
     OP_READ,
@@ -214,10 +215,20 @@ class Sphere:
         self.state = state or SphereState()
         self._callbacks: list[Callable[[], None]] = []
         self._dp_event = asyncio.Event()
+        # monotonic time of the last battery report published to a group. The lamp publishes its
+        # battery level to a group (0xD000) about once a minute only while it is charging; replies
+        # to our own polls are addressed to us and do not count.
+        self.last_battery_publish: float | None = None
         self._unsub = client.add_listener(self._on_message)
 
     def close(self) -> None:
         self._unsub()
+
+    def is_charging(self, timeout: float, now: float | None = None) -> bool:
+        """True while group battery reports (sent only when charging) keep arriving."""
+        if self.last_battery_publish is None:
+            return False
+        return (time.monotonic() if now is None else now) - self.last_battery_publish < timeout
 
     def add_update_callback(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Called whenever the lamp reports state (including button presses on the lamp)."""
@@ -230,6 +241,8 @@ class Sphere:
         if self.state.apply(opcode, params):
             if opcode == OP_STATUS:
                 self._dp_event.set()
+                if is_group(dst) and any(v.dp == Dp.BATTERY for v in parse_status(params)[0]):
+                    self.last_battery_publish = time.monotonic()
             for callback in list(self._callbacks):
                 callback()
 

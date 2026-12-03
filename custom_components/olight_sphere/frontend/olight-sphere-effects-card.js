@@ -399,7 +399,7 @@ if (!customElements.get(CARD_TAG)) {
     name: "Olight Sphere Effects",
     description: "One-tap effect buttons with favourites for Olight Sphere lamps.",
     preview: true,
-    documentationURL: "https://github.com/jmconlon2001/ha-olightsphere#-effects-card",
+    documentationURL: "https://github.com/jmconlon2001/ha-olightsphere#effects-card",
   });
   console.info(`%c OLIGHT-SPHERE-EFFECTS-CARD %c ${VERSION} `, "background:#f36e48;color:#fff;border-radius:3px 0 0 3px", "background:#333;color:#fff;border-radius:0 3px 3px 0");
 }

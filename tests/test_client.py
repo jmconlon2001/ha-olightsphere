@@ -16,7 +16,7 @@ from custom_components.olight_sphere.olight_mesh.crypto import (
     ecdh_secret,
     generate_p256_keypair,
 )
-from custom_components.olight_sphere.olight_mesh.models import Op
+from custom_components.olight_sphere.olight_mesh.models import Op, access_message
 from custom_components.olight_sphere.olight_mesh.network import NetworkKeys
 from custom_components.olight_sphere.olight_mesh.provisioning import (
     CAPABILITIES,
@@ -114,6 +114,26 @@ async def test_listener_receives_status_and_proxy_filter():
     assert status[0] == FilterType.REJECT_LIST
     await Sphere(client, SPHERE_ADDR).set_power(False)
     assert (SPHERE_ADDR, Op.ONOFF_STATUS) in seen
+
+
+async def test_group_battery_publish_marks_charging():
+    """Only battery reports published to a group (sent while charging) count, not poll replies."""
+    client, sphere = make_pair()
+    sphere.app_key = APP_KEY
+    lamp = Sphere(client, SPHERE_ADDR)
+    battery = access_message(tv.OP_STATUS, b"\x01" + tv.encode_dp(tv.Dp.BATTERY, tv.DpType.VALUE, 96))
+
+    sphere._send_access(CLIENT_ADDR, battery, False)  # reply to our own poll
+    sphere._send_access(0xD000, access_message(tv.OP_STATUS, b"\x01" + tv.encode_dp(102, tv.DpType.ENUM, 3)), False)
+    await asyncio.sleep(0.05)
+    assert lamp.state.battery == 96 and lamp.last_battery_publish is None
+    assert not lamp.is_charging(150)
+
+    sphere._send_access(0xD000, battery, False)
+    await asyncio.sleep(0.05)
+    assert lamp.last_battery_publish is not None
+    assert lamp.is_charging(150)
+    assert not lamp.is_charging(150, now=lamp.last_battery_publish + 151)
 
 
 class FakeUnprovisioned:

@@ -25,6 +25,7 @@ Per Sphere:
 |---|---|---|
 | Light: on/off, brightness, HS colour, white mode, 25 scene effects | `light` | Generic OnOff, Light Lightness, Light HSL, Tuya DP 102 |
 | Battery (%) | `sensor` | Tuya DP 103 |
+| Charging | `binary_sensor` | Tuya DP 103 reports published to a group |
 | Sleep mode | `switch` | Tuya DP 104 |
 | Countdown (minutes; the lamp turns off at 0) | `number` | Tuya DP 7 |
 | Identify (lamp blinks) | `button` | Health Attention |
@@ -32,6 +33,12 @@ Per Sphere:
 With two or more Spheres, the integration also creates `light.olight_sphere_mesh_all_spheres`. It
 broadcasts each command to the mesh all-nodes address, so every lamp changes in the same instant.
 A Home Assistant light group sends one command per lamp instead.
+
+Charging: while a Sphere charges, it publishes its battery level to a group address about once a
+minute. On battery it does not, and placing it on or lifting it off the charger sends nothing. The
+Charging sensor turns on with the first such report, within about a minute of charging starting,
+and turns off about 2.5 minutes after the reports stop. It may also turn off once the lamp is full
+while it is still on the base.
 
 Scene effects: Fireplace, Colorful, Aurora, Fireworks, Fountain, Spiral, Red lightning, Confetti,
 Butterflies, Flow, Gradient, Carousel, Magic ball, Lilac, Sunset, Vibrant, Red light, Blue sky,
@@ -195,10 +202,12 @@ In both modes:
   then Light HSL Set. Dim a scene with Light HSL Set; Light Lightness Set switches to white.
 - In white mode the lamp's Light HSL Status carries stale lightness. The integration reads Light
   Lightness instead.
+- A charging Sphere publishes DP 103 (battery) to group `0xD000` about every 55 seconds. Replies
+  to polls are addressed to the poller and do not indicate charging.
 
 ## Not implemented
 
-- DIY scenes, music mode, button events, charging state. The protocol for these is unknown.
+- DIY scenes, music mode, button events. The protocol for these is unknown.
 - Reply to the lamp's time requests (`CA D0 07 8b01`).
 - Firmware updates.
 
